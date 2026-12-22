@@ -1,0 +1,814 @@
+#include "scene.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "font.h"
+#include "screen_driver.h"
+#include "screen_rotation.h"
+
+static const char *TAG = "scene";
+
+/* 设备颜色值（与 screen_driver.h 的 screen_color_t 一致） */
+#define COLOR_BLACK 0
+#define COLOR_WHITE 1
+#define COLOR_YELLOW 2
+#define COLOR_RED 3
+#define COLOR_BLUE 5
+#define COLOR_GREEN 6
+
+#define FRAME_W 480
+#define FRAME_H 720
+#define FRAME_COL_BYTES 360
+#define FRAME_BYTES 172800
+
+#define MAX_ELEMS 96
+#define POOL_BYTES 2560
+
+#define ALIGN_LEFT 0
+#define ALIGN_CENTER 1
+#define ALIGN_RIGHT 2
+
+enum {
+    ELEM_FILL = 1,
+    ELEM_OUTLINE = 2,
+    ELEM_LINE = 3,
+    ELEM_TEXT = 4,
+    ELEM_DITHER_FILL = 5,   /* 两种颜色 2×2 棋盘抖动混色（如红+黄≈橙） */
+};
+
+typedef struct {
+    uint8_t type;
+    uint8_t color;
+    uint8_t color2;
+    uint8_t align;
+    uint8_t font_size;
+    uint8_t thickness;
+    uint8_t hashed;      /* 是否参与内容指纹（刷新时间、进度条为 0） */
+    int16_t x0;
+    int16_t y0;
+    int16_t x1;
+    int16_t y1;
+    uint16_t text_off;
+    uint16_t text_len;
+} ss_elem_t;
+
+static struct {
+    ss_elem_t elems[MAX_ELEMS];
+    int count;
+    char pool[POOL_BYTES];
+    size_t pool_used;
+} s_scene;
+
+static uint8_t s_pixels[FRAME_H];
+static uint8_t s_col[FRAME_COL_BYTES];
+
+static void copy_utf8(char *dst, size_t cap, const char *src)
+{
+    if (cap == 0) {
+        return;
+    }
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t len = strlen(src);
+    if (len < cap) {
+        memcpy(dst, src, len + 1);
+        return;
+    }
+    size_t n = cap - 1;
+    while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) {
+        n--;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static ss_elem_t *new_elem(uint8_t type, bool hashed)
+{
+    if (s_scene.count >= MAX_ELEMS) {
+        ESP_LOGW(TAG, "元素超出上限，忽略一项");
+        return NULL;
+    }
+    ss_elem_t *e = &s_scene.elems[s_scene.count++];
+    memset(e, 0, sizeof(*e));
+    e->type = type;
+    e->hashed = hashed ? 1 : 0;
+    return e;
+}
+
+static void add_fill(int x0, int y0, int x1, int y1, uint8_t color, bool hashed)
+{
+    ss_elem_t *e = new_elem(ELEM_FILL, hashed);
+    if (e == NULL) {
+        return;
+    }
+    e->x0 = (int16_t)x0;
+    e->y0 = (int16_t)y0;
+    e->x1 = (int16_t)x1;
+    e->y1 = (int16_t)y1;
+    e->color = color;
+}
+
+/* 两种墨色按棋盘格交替，远看混成中间色（六色屏没有橙色，红+黄≈橙） */
+static void add_dither_fill(int x0, int y0, int x1, int y1,
+                            uint8_t color_a, uint8_t color_b, bool hashed)
+{
+    ss_elem_t *e = new_elem(ELEM_DITHER_FILL, hashed);
+    if (e == NULL) {
+        return;
+    }
+    e->x0 = (int16_t)x0;
+    e->y0 = (int16_t)y0;
+    e->x1 = (int16_t)x1;
+    e->y1 = (int16_t)y1;
+    e->color = color_a;
+    e->color2 = color_b;
+}
+
+static void add_outline(int x0, int y0, int x1, int y1, uint8_t color,
+                        int thickness, bool hashed)
+{
+    ss_elem_t *e = new_elem(ELEM_OUTLINE, hashed);
+    if (e == NULL) {
+        return;
+    }
+    e->x0 = (int16_t)x0;
+    e->y0 = (int16_t)y0;
+    e->x1 = (int16_t)x1;
+    e->y1 = (int16_t)y1;
+    e->color = color;
+    e->thickness = (uint8_t)(thickness > 0 ? thickness : 1);
+}
+
+static void add_line(int x0, int x1, int y, int thickness, uint8_t color, bool hashed)
+{
+    ss_elem_t *e = new_elem(ELEM_LINE, hashed);
+    if (e == NULL) {
+        return;
+    }
+    e->x0 = (int16_t)x0;
+    e->x1 = (int16_t)x1;
+    e->y0 = (int16_t)y;
+    e->y1 = (int16_t)y;
+    e->color = color;
+    e->thickness = (uint8_t)(thickness > 0 ? thickness : 1);
+}
+
+static void add_text(int x, int y, int size, uint8_t color, int align,
+                     const char *text, bool hashed)
+{
+    const ss_font_t *font = font_get(size);
+    if (font == NULL || text == NULL || text[0] == '\0') {
+        return;
+    }
+    size_t len = strlen(text);
+    if (s_scene.pool_used + len + 1 > POOL_BYTES) {
+        ESP_LOGW(TAG, "文本池溢出，忽略一项");
+        return;
+    }
+    if (align == ALIGN_CENTER) {
+        x -= font_text_width(font, text) / 2;
+    } else if (align == ALIGN_RIGHT) {
+        x -= font_text_width(font, text);
+    }
+    ss_elem_t *e = new_elem(ELEM_TEXT, hashed);
+    if (e == NULL) {
+        return;
+    }
+    e->x0 = (int16_t)x;
+    e->y0 = (int16_t)y;
+    e->x1 = e->x0;
+    e->y1 = e->y0;
+    e->color = color;
+    e->font_size = (uint8_t)size;
+    e->align = (uint8_t)align;
+    e->text_off = (uint16_t)s_scene.pool_used;
+    e->text_len = (uint16_t)len;
+    memcpy(s_scene.pool + s_scene.pool_used, text, len + 1);
+    s_scene.pool_used += len + 1;
+}
+
+/* 超宽文本截断并追加省略号（不切断 UTF-8 字符） */
+static void fit_text(int size, const char *text, int max_w, char *out, size_t cap)
+{
+    const ss_font_t *font = font_get(size);
+    if (font == NULL || out == NULL || cap == 0) {
+        if (out != NULL && cap > 0) {
+            out[0] = '\0';
+        }
+        return;
+    }
+    if (text == NULL) {
+        out[0] = '\0';
+        return;
+    }
+    if (font_text_width(font, text) <= max_w) {
+        copy_utf8(out, cap, text);
+        return;
+    }
+
+    const char *ellipsis = "…";
+    int ell_w = font_text_width(font, ellipsis);
+    int width = 0;
+    const char *p = text;
+    while (*p) {
+        const char *next = p;
+        uint32_t cp = utf8_next(&next);
+        int adv = font_advance(font, cp);
+        if (width + adv + ell_w > max_w) {
+            break;
+        }
+        width += adv;
+        p = next;
+    }
+
+    size_t n = (size_t)(p - text);
+    size_t ell_len = strlen(ellipsis);
+    if (n + ell_len + 1 > cap) {
+        n = cap > ell_len + 1 ? cap - ell_len - 1 : 0;
+    }
+    memcpy(out, text, n);
+    memcpy(out + n, ellipsis, ell_len);
+    out[n + ell_len] = '\0';
+}
+
+static uint32_t fnv1a_update(uint32_t h, const void *data, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static uint32_t scene_hash(void)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < s_scene.count; ++i) {
+        const ss_elem_t *e = &s_scene.elems[i];
+        if (!e->hashed) {
+            continue;
+        }
+        h = fnv1a_update(h, &e->type, sizeof(e->type));
+        h = fnv1a_update(h, &e->color, sizeof(e->color));
+        h = fnv1a_update(h, &e->color2, sizeof(e->color2));
+        h = fnv1a_update(h, &e->align, sizeof(e->align));
+        h = fnv1a_update(h, &e->font_size, sizeof(e->font_size));
+        h = fnv1a_update(h, &e->thickness, sizeof(e->thickness));
+        h = fnv1a_update(h, &e->x0, sizeof(e->x0));
+        h = fnv1a_update(h, &e->y0, sizeof(e->y0));
+        h = fnv1a_update(h, &e->x1, sizeof(e->x1));
+        h = fnv1a_update(h, &e->y1, sizeof(e->y1));
+        h = fnv1a_update(h, &e->text_len, sizeof(e->text_len));
+        if (e->text_len > 0) {
+            h = fnv1a_update(h, s_scene.pool + e->text_off, e->text_len);
+        }
+    }
+    return h;
+}
+
+static void balance_threshold_row(int y, const char *label, bool has_value,
+                                  double value, double warn_below)
+{
+    char buf[64];
+    if (!has_value) {
+        snprintf(buf, sizeof(buf), "%s —", label);
+        add_text(24, y, 34, COLOR_BLACK, ALIGN_LEFT, buf, true);
+        return;
+    }
+    snprintf(buf, sizeof(buf), "%s ¥%.2f", label, value);
+    if (value < warn_below) {
+        add_fill(12, y - 4, 468, y + 38, COLOR_RED, true);
+        add_text(24, y, 34, COLOR_WHITE, ALIGN_LEFT, buf, true);
+    } else {
+        add_text(24, y, 34, COLOR_GREEN, ALIGN_LEFT, buf, true);
+    }
+}
+
+uint32_t scene_build(const ss_schedule_t *schedule,
+                     const ss_weather_t *weather,
+                     const ss_balance_t *balance,
+                     time_t now,
+                     int reminder_min,
+                     const char *ip,
+                     int battery_soc)
+{
+    s_scene.count = 0;
+    s_scene.pool_used = 0;
+
+    static const char *weekday_cn[7] = {"一", "二", "三", "四", "五", "六", "日"};
+
+    struct tm tm;
+    if (localtime_r(&now, &tm) == NULL) {
+        memset(&tm, 0, sizeof(tm));
+    }
+
+    char buf[256];
+
+    /* ============ 顶栏：左侧仅日期(34px 大字)；右侧两行右对齐：
+     * 第 1 行 刷新时间 + 电池框/百分比，第 2 行 IP ============ */
+    snprintf(buf, sizeof(buf), "%d月%d日 周%s",
+             tm.tm_mon + 1, tm.tm_mday, weekday_cn[(tm.tm_wday + 6) % 7]);
+    add_text(20, 8, 34, COLOR_BLACK, ALIGN_LEFT, buf, true);
+
+    /* 右上第 1 行：电池框 + 百分比整体右对齐，刷新时间放在电池左侧 */
+    int refresh_right = 460;
+    if (battery_soc >= 0) {
+        int soc = battery_soc > 100 ? 100 : (battery_soc < 0 ? 0 : battery_soc);
+        char pct[16];
+        snprintf(pct, sizeof(pct), "%d%%", soc);
+        const ss_font_t *f17 = font_get(17);
+        int pct_w = f17 ? font_text_width(f17, pct) : 40;
+        int text_x = 460 - pct_w;
+        /* 电池框放在百分比左侧：整体右对齐，按百分比宽度动态定位，
+         * 这样 100% 也不会压到电池框。外框 24×12 + 正极凸起 + 按百分比的液面。 */
+        int bx = text_x - 31, by = 12, bw = 24, bh = 12;
+        add_outline(bx, by, bx + bw - 1, by + bh - 1, COLOR_BLACK, 1, true);
+        add_fill(bx + bw, by + 3, bx + bw + 1, by + bh - 4, COLOR_BLACK, true);
+        int inner = bw - 4; /* 20px 最大液面宽度 */
+        int fill_w = inner * soc / 100;
+        if (soc > 0 && fill_w < 1) {
+            fill_w = 1;
+        }
+        if (fill_w > 0 && fill_w <= inner) {
+            add_fill(bx + 2, by + 2, bx + 2 + fill_w - 1, by + bh - 3, COLOR_BLACK, true);
+        }
+        add_text(460, 8, 17, COLOR_BLACK, ALIGN_RIGHT, pct, true);
+        refresh_right = bx - 6;
+    }
+    snprintf(buf, sizeof(buf), "刷新 %02d:%02d", tm.tm_hour, tm.tm_min);
+    add_text(refresh_right, 8, 17, COLOR_BLACK, ALIGN_RIGHT, buf, false);
+    if (ip != NULL && ip[0]) {
+        snprintf(buf, sizeof(buf), "IP %s", ip);
+        add_text(460, 28, 17, COLOR_BLACK, ALIGN_RIGHT, buf, true);
+    }
+    add_line(16, 464, 52, 2, COLOR_BLACK, true);
+
+    /* ============ 天气区 ============ */
+    bool weather_valid = weather != NULL && weather->valid;
+    if (weather_valid) {
+        snprintf(buf, sizeof(buf), "%s %s℃", weather->text, weather->temp);
+        const ss_font_t *weather_font = font_get(34);
+        int weather_text_w = weather_font ? font_text_width(weather_font, buf) : 200;
+        add_text(20, 56, 34, COLOR_BLUE, ALIGN_LEFT, buf, true);
+
+        /* 预警：多条全部堆叠展示（最多 SS_MAX_ALERTS 行，按等级从高到低），
+         * 每条用自己的等级颜色；框内只显示种类（type，如 寒潮/大雾/低温）。 */
+        if (weather->alert_count > 0 && weather->alerts[0][0]) {
+            const ss_font_t *small = font_get(17);
+            int rows = weather->alert_count > SS_MAX_ALERTS ? SS_MAX_ALERTS
+                                                              : (int)weather->alert_count;
+            /* 右列最大宽度：不与左侧天气大字、高低温行重叠 */
+            int max_box_w = 460 - (20 + weather_text_w + 10);
+            if (max_box_w > 300) {
+                max_box_w = 300;
+            }
+            if (max_box_w < 96) {
+                max_box_w = 96;
+            }
+            for (int i = 0; i < rows; ++i) {
+                if (weather->alerts[i][0] == '\0') {
+                    break;
+                }
+                int top = 56 + i * 21;
+                int text_max_w = max_box_w - 30;
+                char suffix[16] = "";
+                if (i == rows - 1 && weather->alert_count > rows) {
+                    snprintf(suffix, sizeof(suffix), " +%u",
+                             (unsigned)(weather->alert_count - rows));
+                }
+                snprintf(buf, sizeof(buf), "▲ %s", weather->alerts[i]);
+                int text_w = small ? font_text_width(small, buf) : 120;
+                int suffix_w = small ? font_text_width(small, suffix) : 0;
+                if (text_w + suffix_w > text_max_w) {
+                    fit_text(17, buf, text_max_w - suffix_w, buf, sizeof(buf));
+                }
+                if (suffix[0]) {
+                    size_t used = strlen(buf);
+                    size_t add = strlen(suffix);
+                    if (used + add + 1 < sizeof(buf)) {
+                        memcpy(buf + used, suffix, add + 1);
+                    }
+                }
+                text_w = small ? font_text_width(small, buf) : 120;
+                int box_w = text_w + 30;
+                if (box_w > max_box_w) {
+                    box_w = max_box_w;
+                }
+                int box_x = 460 - box_w;
+                uint8_t lv = weather->alert_levels[i];
+                uint8_t bg = COLOR_RED, fg = COLOR_WHITE;
+                bool orange = false;
+                if (lv == 2) {
+                    bg = COLOR_YELLOW;
+                    fg = COLOR_BLACK;
+                } else if (lv == 1) {
+                    bg = COLOR_BLUE;
+                    fg = COLOR_WHITE;
+                } else if (lv == 3) {
+                    orange = true; /* 红+黄抖动 ≈ 橙，配黑字 */
+                    fg = COLOR_BLACK;
+                }
+                if (orange) {
+                    add_dither_fill(box_x, top, 460, top + 19, COLOR_RED, COLOR_YELLOW, true);
+                } else {
+                    add_fill(box_x, top, 460, top + 19, bg, true);
+                }
+                add_text(box_x + box_w / 2, top - 1, 17, fg, ALIGN_CENTER, buf, true);
+            }
+        } else if (weather->rain_stop_in_hours > 0 || weather->rain_in_hours > 0) {
+            if (weather->rain_stop_in_hours > 0) {
+                snprintf(buf, sizeof(buf), "%dh后雨停", weather->rain_stop_in_hours);
+            } else {
+                snprintf(buf, sizeof(buf), "%dh后%s", weather->rain_in_hours,
+                         weather->rain_text[0] ? weather->rain_text : "小雨");
+            }
+            const ss_font_t *small = font_get(17);
+            int text_w = small ? font_text_width(small, buf) : 120;
+            int box_w = text_w + 30;
+            if (box_w < 140) {
+                box_w = 140;
+            }
+            if (box_w > 440) {
+                box_w = 440;
+                fit_text(17, buf, box_w - 16, buf, sizeof(buf));
+            }
+            int box_x = 460 - box_w;
+            add_outline(box_x, 58, 460, 100, COLOR_BLUE, 2, true);
+            add_text(box_x + box_w / 2, 68, 17, COLOR_BLUE, ALIGN_CENTER, buf, true);
+        }
+
+        if (weather->has_high_low) {
+            snprintf(buf, sizeof(buf), "最高 %s / 最低 %s", weather->high, weather->low);
+            add_text(20, 102, 17, COLOR_BLUE, ALIGN_LEFT, buf, true);
+        }
+    } else {
+        add_text(20, 60, 24, COLOR_BLACK, ALIGN_LEFT, "天气未接入", true);
+    }
+    add_line(16, 464, 140, 1, COLOR_BLACK, true);
+
+    /* ============ 主课程区 ============ */
+    ss_course_view_t view;
+    schedule_today_view(schedule, now, &view);
+    int now_min = tm.tm_hour * 60 + tm.tm_min;
+
+    if (!view.has_courses || view.count == 0) {
+        add_text(28, 176, 34, COLOR_BLACK, ALIGN_LEFT, "近期没有排课", true);
+        add_text(28, 236, 24, COLOR_BLACK, ALIGN_LEFT, "可在设备网页或课表中添加", true);
+    } else {
+        const ss_course_t *head = view.items[0];
+        int start_min = schedule_minutes(head->start);
+        int end_min = schedule_minutes(head->end[0] ? head->end : head->start);
+        bool running = view.is_today && start_min <= now_min && now_min < end_min;
+        bool soon = view.is_today && reminder_min > 0 &&
+                    (start_min - now_min) > 0 && (start_min - now_min) <= reminder_min;
+
+        uint8_t text_color = COLOR_BLACK;
+        if (soon) {
+            add_fill(12, 146, 468, 326, COLOR_BLUE, true);
+            text_color = COLOR_WHITE;
+            snprintf(buf, sizeof(buf), "即将开始 · %s 上课", head->start);
+            add_text(28, 150, 24, COLOR_WHITE, ALIGN_LEFT, buf, true);
+        } else if (running) {
+            snprintf(buf, sizeof(buf), "正在上 · %s 下课", head->end);
+            add_text(28, 150, 24, COLOR_RED, ALIGN_LEFT, buf, true);
+        } else {
+            const char *headline = "下一节";
+            if (view.is_today) {
+                headline = "下一节";
+            } else if (view.is_tomorrow) {
+                headline = "明天";
+            } else {
+                headline = view.title;
+            }
+            add_text(28, 150, 24, COLOR_BLUE, ALIGN_LEFT, headline, true);
+        }
+
+        const ss_font_t *huge = font_get(38);
+        const ss_font_t *big = font_get(34);
+        const char *name = head->name[0] ? head->name : "?";
+        if (huge != NULL && font_text_width(huge, name) <= 420) {
+            add_text(28, 178, 38, text_color, ALIGN_LEFT, name, true);
+        } else if (big != NULL && font_text_width(big, name) <= 420) {
+            add_text(28, 180, 34, text_color, ALIGN_LEFT, name, true);
+        } else {
+            fit_text(24, name, 420, buf, sizeof(buf));
+            add_text(28, 188, 24, text_color, ALIGN_LEFT, buf, true);
+        }
+
+        snprintf(buf, sizeof(buf), "%s - %s", head->start, head->end);
+        add_text(28, 232, 24, text_color, ALIGN_LEFT, buf, true);
+
+        if (head->room[0]) {
+            fit_text(24, head->room, 420, buf, sizeof(buf));
+            add_text(28, 264, 24, text_color, ALIGN_LEFT, buf, true);
+        }
+
+        if (running) {
+            /* 竖线与进度条：不参与内容指纹，避免每分钟触发全刷 */
+            add_fill(444, 150, 445, 322, COLOR_BLACK, false);
+            int span = end_min - start_min;
+            int filled = span > 0 ? (int)((long)(now_min - start_min) * 172 / span) : 0;
+            if (filled < 0) {
+                filled = 0;
+            }
+            if (filled > 172) {
+                filled = 172;
+            }
+            if (filled > 0) {
+                add_fill(452, 150, 468, 150 + filled, COLOR_BLUE, false);
+            }
+        }
+    }
+    add_line(16, 464, 336, 1, COLOR_BLACK, true);
+
+    /* ============ 课程列表 ============ */
+    add_text(20, 342, 24, COLOR_BLACK, ALIGN_LEFT,
+             view.title[0] ? view.title : "暂无课程", true);
+
+    if (view.has_courses && view.count > 1) {
+        int line_y = 382;
+        for (int i = 1; i < view.count && i < 4; ++i) {
+            const ss_course_t *c = view.items[i];
+            add_text(20, line_y, 24, COLOR_BLUE, ALIGN_LEFT, c->start, true);
+            fit_text(24, c->name, 360, buf, sizeof(buf));
+            add_text(96, line_y, 24, COLOR_BLACK, ALIGN_LEFT, buf, true);
+            if (c->room[0]) {
+                fit_text(17, c->room, 360, buf, sizeof(buf));
+                add_text(96, line_y + 32, 17, COLOR_BLACK, ALIGN_LEFT, buf, true);
+            }
+            line_y += 66;
+        }
+    } else if (view.has_courses && view.count == 1) {
+        add_text(20, 396, 24, COLOR_BLACK, ALIGN_LEFT,
+                 view.is_today ? "今天没有更多课了" : "只排了这一节", true);
+    }
+    add_line(16, 464, 584, 1, COLOR_BLACK, true);
+
+    /* ============ 余额区 ============ */
+    if (balance != NULL) {
+        balance_threshold_row(592, "电费", balance->has_electricity,
+                              balance->electricity, 10.0);
+        balance_threshold_row(636, "饭卡", balance->has_meal,
+                              balance->meal, 30.0);
+    } else {
+        add_text(24, 592, 34, COLOR_BLACK, ALIGN_LEFT, "电费 —", true);
+        add_text(24, 636, 34, COLOR_BLACK, ALIGN_LEFT, "饭卡 —", true);
+    }
+
+    char today_md[8];
+    snprintf(today_md, sizeof(today_md), "%02u/%02u",
+             (unsigned)((tm.tm_mon + 1) % 100), (unsigned)(tm.tm_mday % 100));
+    /* 「今日消费」只在消费日期就是今天时才显示；跨天后旧数据不再冒充今日 */
+    bool spend_today = balance != NULL && balance->has_spend &&
+                       strcmp(balance->spend_date, today_md) == 0;
+
+    /* 余额更新时间文本（有账单记录时也会追加到底部行） */
+    bool have_updated = false;
+    bool updated_today = false;
+    char upd[32] = "";
+    char upd_short[16] = "";
+    if (balance != NULL && balance->updated > 0) {
+        struct tm ut;
+        if (localtime_r(&balance->updated, &ut) != NULL) {
+            have_updated = true;
+            updated_today = ut.tm_year == tm.tm_year && ut.tm_mon == tm.tm_mon &&
+                            ut.tm_mday == tm.tm_mday;
+            snprintf(upd_short, sizeof(upd_short), "更新 %02d:%02d", ut.tm_hour, ut.tm_min);
+            if (updated_today) {
+                snprintf(upd, sizeof(upd), "%s", upd_short);
+            } else {
+                snprintf(upd, sizeof(upd), "更新 %02d/%02d %02d:%02d",
+                         ut.tm_mon + 1, ut.tm_mday, ut.tm_hour, ut.tm_min);
+            }
+        }
+    }
+
+    if (balance != NULL && (spend_today || balance->has_last)) {
+        buf[0] = '\0';
+        size_t used = 0;
+        if (spend_today) {
+            used += (size_t)snprintf(buf + used, sizeof(buf) - used,
+                                     "今日 ¥%.2f", balance->today_spent);
+        }
+        if (balance->has_last) {
+            if (used > 0 && used < sizeof(buf)) {
+                used += (size_t)snprintf(buf + used, sizeof(buf) - used, "  ·  ");
+            }
+            if (used < sizeof(buf)) {
+                if (balance->last_date[0] && strcmp(balance->last_date, today_md) != 0) {
+                    /* 最近一笔不是今天：带上日期，避免误以为是刚才消费的 */
+                    snprintf(buf + used, sizeof(buf) - used, "最近 %s %s ¥%.2f",
+                             balance->last_date, balance->last_time, balance->last_amount);
+                } else {
+                    snprintf(buf + used, sizeof(buf) - used, "最近 %s ¥%.2f",
+                             balance->last_time, balance->last_amount);
+                }
+            }
+        }
+        /* 有账单记录也把更新时间带上；放不下时依次降级：
+         * 宽松分隔 → 紧凑分隔 → 非当天时去掉更新日期（仍标红提示过期）→ 裁切 */
+        if (have_updated) {
+            char full[320];
+            const ss_font_t *f17 = font_get(17);
+            snprintf(full, sizeof(full), "%s  ·  %s", buf, upd);
+            if (f17 != NULL && font_text_width(f17, full) > 440) {
+                snprintf(full, sizeof(full), "%s · %s", buf, upd);
+            }
+            if (f17 != NULL && font_text_width(f17, full) > 440 && !updated_today) {
+                snprintf(full, sizeof(full), "%s · %s", buf, upd_short);
+            }
+            if (f17 != NULL && font_text_width(f17, full) > 440) {
+                fit_text(17, full, 440, buf, sizeof(buf));
+            } else {
+                /* full 能放下时其字节数远小于 buf 容量；用 fit_text 统一归一化，避免 %s 截断告警 */
+                fit_text(17, full, 440, buf, sizeof(buf));
+            }
+        }
+        add_text(24, 688, 17, (have_updated && !updated_today) ? COLOR_RED : COLOR_BLACK,
+                 ALIGN_LEFT, buf, true);
+    } else if (balance != NULL &&
+               (balance->has_electricity || balance->has_meal) && have_updated) {
+        add_text(24, 688, 17, updated_today ? COLOR_BLACK : COLOR_RED,
+                 ALIGN_LEFT, upd, true);
+    } else {
+        add_text(24, 688, 17, COLOR_BLACK, ALIGN_LEFT, "余额未接入", true);
+    }
+
+    return scene_hash();
+}
+
+/* ================= 流式帧生成 ================= */
+
+static bool glyph_for(const ss_font_t *font, uint32_t cp, int *index_out)
+{
+    int idx = font_glyph_index(font, cp);
+    if (idx < 0) {
+        idx = font_glyph_index(font, '?');
+    }
+    *index_out = idx;
+    return idx >= 0;
+}
+
+static void draw_text_column(const ss_elem_t *e, int x)
+{
+    const ss_font_t *font = font_get(e->font_size);
+    if (font == NULL) {
+        return;
+    }
+    const char *text = s_scene.pool + e->text_off;
+    const char *p = text;
+    int pen_x = e->x0;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        uint8_t adv = font_advance(font, cp);
+        int idx = -1;
+        if (glyph_for(font, cp, &idx)) {
+            if (x >= pen_x && x < pen_x + (int)font->cell_w) {
+                int gx = x - pen_x;
+                for (int gy = 0; gy < (int)font->cell_h; ++gy) {
+                    int y = e->y0 + gy;
+                    if (y < 0 || y >= FRAME_H) {
+                        continue;
+                    }
+                    if (font_glyph_pixel(font, idx, gx, gy)) {
+                        s_pixels[y] = e->color;
+                    }
+                }
+            }
+        }
+        pen_x += adv;
+        if (pen_x >= FRAME_W) {
+            break;
+        }
+    }
+}
+
+static void render_column(int x)
+{
+    for (int y = 0; y < FRAME_H; ++y) {
+        s_pixels[y] = COLOR_WHITE;
+    }
+
+    for (int i = 0; i < s_scene.count; ++i) {
+        const ss_elem_t *e = &s_scene.elems[i];
+        switch (e->type) {
+        case ELEM_FILL:
+            if (x >= e->x0 && x <= e->x1) {
+                int y0 = e->y0 < 0 ? 0 : e->y0;
+                int y1 = e->y1 > FRAME_H - 1 ? FRAME_H - 1 : e->y1;
+                for (int y = y0; y <= y1; ++y) {
+                    s_pixels[y] = e->color;
+                }
+            }
+            break;
+        case ELEM_DITHER_FILL:
+            if (x >= e->x0 && x <= e->x1) {
+                int y0 = e->y0 < 0 ? 0 : e->y0;
+                int y1 = e->y1 > FRAME_H - 1 ? FRAME_H - 1 : e->y1;
+                for (int y = y0; y <= y1; ++y) {
+                    s_pixels[y] = (((x + y) & 1) == 0) ? e->color : e->color2;
+                }
+            }
+            break;
+        case ELEM_OUTLINE:
+            if (x >= e->x0 && x <= e->x1) {
+                int t = e->thickness > 0 ? e->thickness : 1;
+                int y0 = e->y0 < 0 ? 0 : e->y0;
+                int y1 = e->y1 > FRAME_H - 1 ? FRAME_H - 1 : e->y1;
+                for (int k = 0; k < t; ++k) {
+                    int top = e->y0 + k;
+                    int bottom = e->y1 - k;
+                    if (top >= 0 && top < FRAME_H) {
+                        s_pixels[top] = e->color;
+                    }
+                    if (bottom >= 0 && bottom < FRAME_H) {
+                        s_pixels[bottom] = e->color;
+                    }
+                }
+                if (x < e->x0 + t || x > e->x1 - t) {
+                    for (int y = y0; y <= y1; ++y) {
+                        s_pixels[y] = e->color;
+                    }
+                }
+            }
+            break;
+        case ELEM_LINE:
+            if (x >= e->x0 && x <= e->x1) {
+                int t = e->thickness > 0 ? e->thickness : 1;
+                for (int k = 0; k < t; ++k) {
+                    int y = e->y0 + k;
+                    if (y >= 0 && y < FRAME_H) {
+                        s_pixels[y] = e->color;
+                    }
+                }
+            }
+            break;
+        case ELEM_TEXT:
+            if (x >= e->x0 && x < FRAME_W) {
+                draw_text_column(e, x);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    for (int i = 0; i < FRAME_COL_BYTES; ++i) {
+        s_col[i] = (uint8_t)((s_pixels[i * 2] << 4) | s_pixels[i * 2 + 1]);
+    }
+}
+
+typedef struct {
+    int col;
+    int col_off;
+} frame_reader_t;
+
+static esp_err_t frame_read_cb(void *ctx, uint8_t *buf, size_t cap, size_t *got)
+{
+    frame_reader_t *r = (frame_reader_t *)ctx;
+    size_t n = 0;
+    while (n < cap && r->col < FRAME_W) {
+        if (r->col_off == 0) {
+            /* 设备帧按 x=479→0 倒序输出（与官方 eink_pipeline.js makeFrame 一致），
+             * 正序送入会让画面左右镜像。这里把帧列号映射回逻辑 x 坐标。 */
+            render_column(FRAME_W - 1 - r->col);
+        }
+        size_t chunk = (size_t)(FRAME_COL_BYTES - r->col_off);
+        if (chunk > cap - n) {
+            chunk = cap - n;
+        }
+        memcpy(buf + n, s_col + r->col_off, chunk);
+        n += chunk;
+        r->col_off += (int)chunk;
+        if (r->col_off == FRAME_COL_BYTES) {
+            r->col_off = 0;
+            r->col++;
+        }
+    }
+    *got = n;
+    if (n == 0 && r->col >= FRAME_W) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return ESP_OK;
+}
+
+bool scene_flush(void)
+{
+    static frame_reader_t reader;
+    reader.col = 0;
+    reader.col_off = 0;
+    screen_rotation_lock();
+    esp_err_t err = screen_driver_show_stream(frame_read_cb, &reader);
+    screen_rotation_unlock();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "刷屏完成");
+        return true;
+    }
+    ESP_LOGE(TAG, "刷屏失败: %s", esp_err_to_name(err));
+    return false;
+}

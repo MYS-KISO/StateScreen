@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# ESP-IDF 构建产物
+firmware/hueleaf/build/
+firmware/hueleaf/sdkconfig
+firmware/hueleaf/sdkconfig.old
+
+# 本地临时/生成物
+server/states/
+tools/fetch.log
+tools/.schedule_api_state.json
+.DS_Store
+Thumbs.db

@@ -1,0 +1,15 @@
+{
+  "_说明": "示例天气缓存（用于本地预览 server/render.py 与 tools/preview_standalone.py）。设备运行时由固件联网获取真实天气。",
+  "code": 1,
+  "text": "多云",
+  "temp": "18",
+  "feels": "18",
+  "humidity": "62",
+  "high": "21",
+  "low": "13",
+  "aqi": "42",
+  "rain_in_hours": null,
+  "rain_text": "",
+  "alert": "",
+  "updated": "2026-12-22T12:02:15"
+}

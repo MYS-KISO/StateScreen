@@ -1,0 +1,49 @@
+StateScreen
+Copyright 2026 StateScreen authors
+
+This repository is a derivative work based on:
+
+  osptek/devkit-hueleaf_base
+  https://github.com/osptek/devkit-hueleaf_base
+
+The firmware under firmware/hueleaf/main/ derives from the upstream
+examples/3.7einkDvb example, which is licensed under the Apache License,
+Version 2.0. The following upstream files were modified for StateScreen
+(see the change notice at the top of each file):
+
+  firmware/hueleaf/main/main.c
+  firmware/hueleaf/main/pmic/axp2101.c
+  firmware/hueleaf/main/pmic/axp2101.h
+  firmware/hueleaf/main/rtc/pcf8563.c
+  firmware/hueleaf/main/wifi_mgr/wifi_mgr.c
+  firmware/hueleaf/main/web_server/web_server.c
+  firmware/hueleaf/main/web_server/www/index.html
+
+The remaining files copied from the upstream example are used unmodified:
+board/, imu/, nfc_driver/, qrcode/, screen_driver/, screen_ui/,
+tf_card/, wifi_ap/, pin_map.h, rtc/pcf8563.h, wifi_mgr/wifi_mgr.h,
+web_server/web_server.h, web_server/www/eink_pipeline.js and
+web_server/www/vue.global.prod.js.
+
+New modules for StateScreen (ss_config.h, standalone/*) and the PC-side
+tools, tests and documentation were written for this project and are
+distributed under the Apache License, Version 2.0 as well.
+
+Upstream hardware documentation and hardware design files (hardware/,
+docs/) are licensed separately by upstream under CC BY-NC-SA 4.0; they
+are not included in this repository.
+
+Third-party components used or embedded by this project:
+
+  - Vue.js 3.4.38, embedded as web_server/www/vue.global.prod.js
+    MIT License, Copyright (c) 2018-present Yuxi (Evan) You and Vue contributors
+  - Noto Sans SC, used to generate the bitmap font standalone/font.bin
+    SIL Open Font License 1.1, Copyright 2014-2021 Adobe (http://www.adobe.com/)
+  - cJSON, linked through the ESP-IDF json component
+    MIT License, Copyright (c) 2009-2017 Dave Gamble and cJSON contributors
+  - ESP-IDF, build framework and components
+    Apache License 2.0, Copyright Espressif Systems (Shanghai) CO LTD
+  - Pillow, used by the PC-side preview and test tools only
+    HPND License, Copyright Secret Labs AB / Fredrik Lundh
+
+Full license texts are provided in LICENSE and THIRD-PARTY-LICENSES.txt.

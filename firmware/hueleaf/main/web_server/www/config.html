@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>StateScreen 控制台</title>
+<style>
+  :root {
+    --bg: #e8e9e5;
+    --panel: #f8f8f6;
+    --field: #ffffff;
+    --line: #cfd0ca;
+    --line-strong: #a7aaa3;
+    --ink: #17191b;
+    --dim: #555b60;
+    --faint: #83888c;
+    --accent: #1f4b78;
+    --accent-ink: #ffffff;
+    --accent-soft: rgba(31, 75, 120, .09);
+    --ok: #256b41;
+    --ok-soft: rgba(37, 107, 65, .11);
+    --warn: #8a6300;
+    --warn-soft: rgba(160, 116, 0, .13);
+    --err: #a32b21;
+    --err-soft: rgba(163, 43, 33, .1);
+    --shadow: 0 1px 2px rgba(20, 24, 28, .05), 0 8px 24px -18px rgba(20, 24, 28, .35);
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171a;
+      --panel: #1d2024;
+      --field: #14171a;
+      --line: #30353b;
+      --line-strong: #4a5159;
+      --ink: #e8e9e6;
+      --dim: #a6adb4;
+      --faint: #7c848c;
+      --accent: #8fb8dd;
+      --accent-ink: #0f1b27;
+      --accent-soft: rgba(143, 184, 221, .13);
+      --ok: #7cc594;
+      --ok-soft: rgba(124, 197, 148, .13);
+      --warn: #e0b45c;
+      --warn-soft: rgba(224, 180, 92, .13);
+      --err: #e58a7c;
+      --err-soft: rgba(229, 138, 124, .13);
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px -18px rgba(0, 0, 0, .7);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
+  }
+  code, pre, .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 22px 16px 56px; }
+
+  header.top {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 12px; margin-bottom: 16px;
+  }
+  .brand { margin: 0; font-size: 1.45rem; font-weight: 700; letter-spacing: .01em; }
+  .brand small { display: block; margin-top: 3px; font-size: .72rem; font-weight: 400; color: var(--faint); letter-spacing: .04em; }
+  .back {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 12px; border: 1px solid var(--line-strong); border-radius: 999px;
+    color: var(--dim); font-size: .8rem; background: var(--panel);
+  }
+  .back:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 16px; box-shadow: var(--shadow); margin-bottom: 14px;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .card-head h2 { margin: 0; font-size: .95rem; font-weight: 650; letter-spacing: .01em; }
+  .live { display: flex; align-items: center; gap: 6px; font-size: .72rem; color: var(--faint); }
+  .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .live-dot.off { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
+  .icon-btn {
+    width: 26px; height: 26px; display: inline-grid; place-items: center;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--field);
+    color: var(--dim); font-size: .9rem; cursor: pointer;
+  }
+  .icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (min-width: 600px) { .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  .tile {
+    position: relative; padding: 11px 12px 10px; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--field); min-width: 0;
+  }
+  .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .tile-label { font-size: .7rem; color: var(--faint); letter-spacing: .05em; text-transform: uppercase; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
+  .tile-value { margin-top: 5px; font-size: .98rem; font-weight: 650; word-break: break-word; }
+  .tile-sub { margin-top: 2px; font-size: .7rem; color: var(--faint); word-break: break-all; }
+  .tile[data-tone="ok"] .dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .tile[data-tone="ok"] .tile-value { color: var(--ok); }
+  .tile[data-tone="warn"] .dot { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+  .tile[data-tone="warn"] .tile-value { color: var(--warn); }
+  .tile[data-tone="err"] .dot { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
+  .tile[data-tone="err"] .tile-value { color: var(--err); }
+  .tile[data-tone="muted"] .tile-value { color: var(--dim); }
+
+  .facts {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px;
+    margin-top: 12px; padding-top: 11px; border-top: 1px dashed var(--line);
+    font-size: .76rem; color: var(--dim);
+  }
+  @media (min-width: 600px) { .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  .fact b { display: block; font-size: .66rem; font-weight: 500; color: var(--faint); letter-spacing: .04em; margin-bottom: 1px; }
+  .fact span { word-break: break-word; }
+
+  .tabs { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 10px; margin-bottom: 4px; }
+  .tab {
+    flex: 0 0 auto; appearance: none; border: 1px solid var(--line); border-radius: 999px;
+    background: var(--panel); color: var(--dim); padding: 7px 15px; font: inherit; font-size: .82rem;
+    cursor: pointer; white-space: nowrap; transition: background .15s, color .15s, border-color .15s;
+  }
+  .tab:hover { color: var(--ink); border-color: var(--line-strong); }
+  .tab.is-active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+
+  .panel { display: none; }
+  .panel.is-active { display: block; animation: fade .18s ease-out; }
+  @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { .panel.is-active { animation: none; } }
+
+  h3 { margin: 0 0 4px; font-size: .92rem; font-weight: 650; }
+  .hint { margin: 0 0 12px; font-size: .78rem; color: var(--dim); }
+  .hint code { font-size: .74rem; background: var(--accent-soft); color: var(--accent); padding: 1px 5px; border-radius: 4px; }
+  .field-label { display: block; font-size: .74rem; font-weight: 600; color: var(--dim); margin: 12px 0 5px; }
+  .field-label:first-of-type { margin-top: 0; }
+  .field-sub { display: block; margin-top: 3px; font-size: .7rem; font-weight: 400; color: var(--faint); }
+
+  textarea, input[type="password"], input[type="text"], input[type="number"] {
+    width: 100%; border: 1px solid var(--line-strong); border-radius: 8px;
+    background: var(--field); color: var(--ink); font: inherit; font-size: .86rem;
+    padding: 9px 11px; outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  textarea:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  textarea {
+    min-height: 270px; resize: vertical; line-height: 1.5; font-size: .78rem;
+    white-space: pre; overflow: auto;
+  }
+  input[type="number"] { width: 110px; }
+
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+  .row .spacer { flex: 1 1 auto; }
+  .counter { font-size: .72rem; color: var(--faint); }
+  .btn {
+    appearance: none; font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer;
+    padding: 8px 15px; border-radius: 8px; border: 1px solid var(--line-strong);
+    background: var(--field); color: var(--ink); transition: border-color .15s, background .15s, transform .05s;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn.primary:hover { filter: brightness(1.08); color: var(--accent-ink); }
+  .btn.danger { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--line)); }
+  .btn.danger:hover { background: var(--err-soft); border-color: var(--err); color: var(--err); }
+  .btn.ghost { background: transparent; }
+
+  details.help { margin-top: 12px; font-size: .76rem; color: var(--dim); }
+  details.help summary { cursor: pointer; color: var(--accent); font-size: .78rem; user-select: none; }
+  details.help[open] summary { margin-bottom: 6px; }
+  details.help p { margin: 5px 0; }
+
+  pre.code {
+    margin: 10px 0 0; padding: 11px 12px; overflow: auto;
+    background: var(--field); border: 1px solid var(--line); border-radius: 8px;
+    font-size: .72rem; line-height: 1.55; color: var(--dim); max-height: 260px;
+  }
+
+  .standby-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  @media (min-width: 560px) { .standby-grid { grid-template-columns: 1fr 1fr; } }
+  .standby-box { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
+  .standby-box label { display: block; font-size: .8rem; font-weight: 600; margin-bottom: 7px; }
+  .standby-box p { margin: 7px 0 0; font-size: .7rem; color: var(--faint); }
+
+  .cred-status { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; font-size: .7rem;
+    padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--field); color: var(--dim);
+  }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+  .pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+  .pill.ok::before { background: var(--ok); }
+  .pill.bad { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--line)); }
+  .pill.bad::before { background: var(--err); }
+  .cred-hint {
+    margin: 0 0 12px; padding: 9px 12px; border-radius: 8px; font-size: .74rem; line-height: 1.55;
+    color: var(--err); border: 1px solid color-mix(in srgb, var(--err) 35%, var(--line));
+    background: color-mix(in srgb, var(--err) 8%, var(--field));
+  }
+  .cred-form { display: grid; gap: 10px; }
+  .cred-field { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
+  .cred-field label { display: block; font-size: .78rem; font-weight: 650; }
+  .cred-field small { display: block; font-size: .7rem; color: var(--faint); margin: 2px 0 7px; line-height: 1.5; }
+  .cred-field input { font-size: .78rem; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 12px);
+    max-width: min(90vw, 460px); padding: 10px 16px; border-radius: 999px;
+    background: var(--ink); color: var(--bg); font-size: .8rem; line-height: 1.4;
+    box-shadow: 0 10px 30px -10px rgba(0, 0, 0, .45);
+    opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 20; text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.ok { background: var(--ok); color: #fff; }
+  .toast.err { background: var(--err); color: #fff; }
+
+  footer { margin-top: 18px; text-align: center; font-size: .7rem; color: var(--faint); }
+  footer code { font-size: .68rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1 class="brand">StateScreen
+      <small>3.7″ 六色墨水屏 · 设备控制台</small>
+    </h1>
+    <a class="back" href="/">返回屏幕首页 →</a>
+  </header>
+
+  <section class="card" aria-labelledby="statusTitle">
+    <div class="card-head">
+      <h2 id="statusTitle">运行状态</h2>
+      <div class="live">
+        <span id="liveDot" class="live-dot off"></span>
+        <span id="stateAge">连接中…</span>
+        <button id="refreshState" class="icon-btn" type="button" title="立即刷新" aria-label="立即刷新">↻</button>
+      </div>
+    </div>
+    <div class="tiles">
+      <div class="tile" id="tileWifi" data-tone="muted">
+        <div class="tile-top"><span class="tile-label">WiFi</span><span class="dot"></span></div>
+        <div class="tile-value" id="vWifi">—</div>
+        <div class="tile-sub" id="sWifi">—</div>
+      </div>
+      <div class="tile" id="tileTime" data-tone="muted">
+        <div class="tile-top"><span class="tile-label">时间</span><span class="dot"></span></div>
+        <div class="tile-value" id="vTime">—</div>
+        <div class="tile-sub" id="sTime">—</div>
+      </div>
+      <div class="tile" id="tileWeather" data-tone="muted">
+        <div class="tile-top"><span class="tile-label">天气</span><span class="dot"></span></div>
+        <div class="tile-value" id="vWeather">—</div>
+        <div class="tile-sub" id="sWeather">—</div>
+      </div>
+      <div class="tile" id="tileBalance" data-tone="muted">
+        <div class="tile-top"><span class="tile-label">余额数据</span><span class="dot"></span></div>
+        <div class="tile-value" id="vBalance">—</div>
+        <div class="tile-sub" id="sBalance">—</div>
+      </div>
+    </div>
+    <div class="facts">
+      <div class="fact"><b>刷屏</b><span id="fFlush">—</span></div>
+      <div class="fact"><b>待机</b><span id="fStandby">—</span></div>
+      <div class="fact"><b>内存</b><span id="fMem">—</span></div>
+      <div class="fact"><b>内容指纹</b><span id="fHash" class="mono">—</span></div>
+    </div>
+  </section>
+
+  <nav class="tabs" role="tablist" aria-label="配置分区">
+    <button class="tab is-active" type="button" data-tab="schedule" role="tab" aria-selected="true">课表</button>
+    <button class="tab" type="button" data-tab="standby" role="tab" aria-selected="false">待机设置</button>
+    <button class="tab" type="button" data-tab="api" role="tab" aria-selected="false">数据接口</button>
+  </nav>
+
+  <section class="panel is-active" id="panel-schedule" role="tabpanel">
+    <div class="card">
+      <h3>课表</h3>
+      <p class="hint">保存后设备立即生效；字库之外的生僻字会显示为 <code>?</code>。想彻底补齐可重新生成字库并烧录。</p>
+      <label class="field-label" for="sched">课表 JSON
+        <span class="field-sub">格式：<code>term_start</code> 开学日期，<code>courses[]</code> 每项含 day(1=周一…7) / start / end / name / room / weeks（省略=每周）</span>
+      </label>
+      <textarea id="sched" spellcheck="false" placeholder="加载中…"></textarea>
+      <div class="row">
+        <span class="counter" id="schedCount">0 字符</span>
+        <span class="spacer"></span>
+        <button class="btn ghost" id="btnSchedReload" type="button">重新读取</button>
+        <button class="btn danger" id="btnSchedReset" type="button">恢复默认课表</button>
+        <button class="btn primary" id="btnSchedSave" type="button">保存课表</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-standby" role="tabpanel">
+    <div class="card">
+      <h3>自动待机</h3>
+      <p class="hint">长时间没有课时显示待机图片；短按电源键可随时回到主画面。</p>
+      <div class="standby-grid">
+        <div class="standby-box">
+          <label for="sbIdle">距下一节课 ≥ 多少分钟进入待机</label>
+          <input id="sbIdle" type="number" min="0" max="1440" step="1" inputmode="numeric">
+          <p>默认 180 分钟；填 0 关闭自动待机。</p>
+        </div>
+        <div class="standby-box">
+          <label for="sbWake">唤醒后保持主画面（分钟）</label>
+          <input id="sbWake" type="number" min="1" max="1440" step="1" inputmode="numeric">
+          <p>默认 15 分钟；之后如果仍然长时间无课会再次待机。</p>
+        </div>
+        <div class="standby-box">
+          <label for="remindMin">上课前多少分钟开始提醒</label>
+          <input id="remindMin" type="number" min="0" max="180" step="1" inputmode="numeric">
+          <p>默认 25 分钟；进入范围后主画面反色显示「即将开始」；填 0 关闭提醒。</p>
+        </div>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button class="btn primary" id="btnStandbySave" type="button">保存设置</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-api" role="tabpanel">
+    <div class="card">
+      <h3>余额数据接口</h3>
+      <p class="hint">其他程序或脚本可以把电费、饭卡余额推给设备，方便接入自己的数据源。<code>POST</code> JSON 到 <code>/api/balance</code>，会保存到设备 NVS 并在几秒内重绘。</p>
+      <pre class="code">{
+  "electricity": { "balance": 83.28, "updated": "2026-12-10T23:12:26" },
+  "meal_card": {
+    "balance": 165.70, "updated": "2026-12-10T23:12:26",
+    "today_spent": 12.5, "today_date": "09/14",
+    "last_amount": 12.0, "last_time": "11:56", "last_date": "09/14"
+  }
+}</pre>
+      <p class="hint" style="margin-top:10px">字段都可省略，未提供的保留设备上次的值；<code>updated</code> 省略时按当前时间；只推电费或只推饭卡也可以。金额单位是元。</p>
+      <pre class="code">curl -X POST http://设备IP/api/balance \
+  -H "Content-Type: application/json" \
+  -d '{"electricity":{"balance":83.28},"meal_card":{"balance":165.70}}'</pre>
+      <div class="row">
+        <button class="btn ghost" id="btnBalanceRead" type="button">读取当前余额数据</button>
+        <span id="apiMsg" class="counter"></span>
+      </div>
+      <pre class="code" id="balOut" hidden></pre>
+    </div>
+  </section>
+
+
+  <footer>
+    接口文档见 <code>README.dev.md</code> · 设备网页无鉴权，请只在个人内网使用</footer>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var toastTimer = null;
+
+  function toast(text, kind) {
+    var el = $("toast");
+    if (!el) return;
+    el.textContent = text;
+    el.className = "toast show" + (kind ? " " + kind : "");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.className = "toast"; }, 2600);
+  }
+
+  function p2(n) { return n < 10 ? "0" + n : "" + n; }
+  function fmtTime(ts, timeOnly) {
+    if (!ts) return "—";
+    var d = new Date(ts * 1000);
+    if (isNaN(d.getTime())) return "—";
+    var hm = p2(d.getHours()) + ":" + p2(d.getMinutes());
+    return timeOnly ? hm : (p2(d.getMonth() + 1) + "/" + p2(d.getDate()) + " " + hm);
+  }
+  function setTile(name, tone, value, sub) {
+    var tile = $("tile" + name);
+    if (!tile) return;
+    tile.setAttribute("data-tone", tone);
+    $("v" + name).textContent = value;
+    $("s" + name).textContent = sub;
+  }
+
+  /* ---------- 标签页 ---------- */
+  var tabs = document.querySelectorAll(".tab");
+  for (var i = 0; i < tabs.length; i++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        for (var j = 0; j < tabs.length; j++) {
+          var on = tabs[j] === btn;
+          tabs[j].classList.toggle("is-active", on);
+          tabs[j].setAttribute("aria-selected", on ? "true" : "false");
+          var panel = $("panel-" + tabs[j].getAttribute("data-tab"));
+          if (panel) panel.classList.toggle("is-active", on);
+        }
+      });
+    })(tabs[i]);
+  }
+
+  /* ---------- 运行状态 ---------- */
+  var stateBusy = false;
+  function loadState() {
+    if (stateBusy) return;
+    stateBusy = true;
+    fetch("/api/state", { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (j) {
+        $("liveDot").classList.remove("off");
+        $("stateAge").textContent = "更新于 " + p2(new Date().getHours()) + ":" + p2(new Date().getMinutes()) + ":" + p2(new Date().getSeconds());
+        if (j.wifi) setTile("Wifi", "ok", "已连接", j.ip ? ("IP " + j.ip) : "局域网");
+        else setTile("Wifi", "warn", "未连接", "在首页「网络」里配网");
+        if (j.time_synced) setTile("Time", "ok", "已校时", "SNTP " + fmtTime(j.time_synced_at, true));
+        else setTile("Time", "warn", "仅 RTC", "联网后自动校时");
+        if (!j.weather_try_at) setTile("Weather", "muted", "等待抓取", "联网后自动获取");
+        else if (j.weather_ok) setTile("Weather", "ok", "正常", "更新于 " + fmtTime(j.weather_at, true));
+        else setTile("Weather", "err", "抓取失败", "最近尝试 " + fmtTime(j.weather_try_at));
+        var balErr = {
+          network: "网络暂不可达",
+          token: "登录已过期，旧接口继续可用",
+          sid: "登录已过期，正在等待自动续期",
+          tgc: "登录凭据已过期，请重新填写"
+        };
+        var why = balErr[j.balance_error] || "";
+        var tone = (j.balance_error === "tgc" || j.balance_error === "sid") ? "err" : "warn";
+        if (!j.balance_has_data) {
+          if (j.balance_try_at && !j.balance_ok) setTile("Balance", "err", "暂无数据", (why ? why + " · " : "最近失败 ") + fmtTime(j.balance_try_at));
+          else setTile("Balance", "muted", "无数据", "等待数据源写入");
+        } else if (j.balance_ok) {
+          setTile("Balance", "ok", "已更新", "数据时间 " + fmtTime(j.balance_at));
+        } else if (why) {
+          setTile("Balance", tone, "抓取失败", why + " · 最近尝试 " + fmtTime(j.balance_try_at));
+        } else {
+          setTile("Balance", "warn", "保留上次数据", "最近尝试 " + fmtTime(j.balance_try_at));
+        }
+        $("fFlush").textContent = (j.flush_ok ? "成功 " : "失败 ") + fmtTime(j.flush_at, true) + " · 共 " + j.flush_count + " 次";
+        $("fStandby").textContent = j.standby_active ? "待机中" : (j.standby_present ? "主画面（已有待机图）" : "主画面（未上传待机图）");
+        $("fMem").textContent = "剩余 " + (j.free_heap / 1024).toFixed(1) + " KB · 最低 " + (j.min_heap / 1024).toFixed(1) + " KB";
+        $("fHash").textContent = "#" + j.hash;
+      })
+      .catch(function () {
+        $("liveDot").classList.add("off");
+        $("stateAge").textContent = "设备无响应";
+      })
+      .then(function () { stateBusy = false; });
+  }
+  $("refreshState").addEventListener("click", loadState);
+
+  /* ---------- 课表 ---------- */
+  var schedArea = $("sched");
+  function updateCount() { $("schedCount").textContent = schedArea.value.length + " 字符"; }
+  schedArea.addEventListener("input", updateCount);
+  function loadSchedule() {
+    fetch("/api/schedule", { cache: "no-store" })
+      .then(function (r) { return r.text(); })
+      .then(function (t) { schedArea.value = t; updateCount(); })
+      .catch(function () { toast("读取课表失败", "err"); });
+  }
+  $("btnSchedReload").addEventListener("click", function () {
+    loadSchedule();
+    toast("已重新读取");
+  });
+  $("btnSchedSave").addEventListener("click", function () {
+    var btn = this;
+    if (!schedArea.value.trim()) { toast("课表不能为空", "err"); return; }
+    btn.disabled = true;
+    fetch("/api/schedule", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: schedArea.value
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok) {
+        toast(j.missing ? ("已保存；字库缺少字符：" + j.missing) : "课表已保存，画面将自动更新", "ok");
+      } else {
+        toast("保存失败：" + ((j && j.error) || "格式错误"), "err");
+      }
+    }).catch(function () {
+      toast("保存失败：设备无响应", "err");
+    }).then(function () { btn.disabled = false; });
+  });
+  $("btnSchedReset").addEventListener("click", function () {
+    var btn = this;
+    btn.disabled = true;
+    fetch("/api/schedule/reset", { method: "POST" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        toast(j && j.ok ? "已恢复默认课表" : "操作失败", j && j.ok ? "ok" : "err");
+        if (j && j.ok) loadSchedule();
+      })
+      .catch(function () { toast("操作失败：设备无响应", "err"); })
+      .then(function () { btn.disabled = false; });
+  });
+
+  /* ---------- 待机设置 ---------- */
+  function loadSettings() {
+    fetch("/api/settings", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.ok) {
+          $("sbIdle").value = j.standby_idle_min;
+          $("sbWake").value = j.standby_wake_min;
+          if (j.reminder_min !== undefined) $("remindMin").value = j.reminder_min;
+        }
+      })
+      .catch(function () {});
+  }
+  $("btnStandbySave").addEventListener("click", function () {
+    var btn = this;
+    var idle = Number($("sbIdle").value);
+    var wake = Number($("sbWake").value);
+    var remind = Number($("remindMin").value);
+    if (!(idle >= 0 && idle <= 1440) || idle !== Math.floor(idle)) { toast("待机阈值需为 0~1440 的整数", "err"); return; }
+    if (!(wake >= 1 && wake <= 1440) || wake !== Math.floor(wake)) { toast("唤醒保持需为 1~1440 的整数", "err"); return; }
+    if (!(remind >= 0 && remind <= 180) || remind !== Math.floor(remind)) { toast("上课提醒需为 0~180 的整数", "err"); return; }
+    var payload = { standby_idle_min: idle, standby_wake_min: wake, reminder_min: remind };
+    btn.disabled = true;
+    fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok) { toast("设置已保存", "ok"); loadSettings(); }
+      else { toast("保存失败", "err"); }
+    }).catch(function () { toast("保存失败：设备无响应", "err"); })
+      .then(function () { btn.disabled = false; });
+  });
+
+  /* ---------- 数据接口 ---------- */
+  $("btnBalanceRead").addEventListener("click", function () {
+    var out = $("balOut");
+    $("apiMsg").textContent = "读取中…";
+    fetch("/api/balance", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        out.hidden = false;
+        out.textContent = JSON.stringify(j, null, 2);
+        $("apiMsg").textContent = j.has_data ? "已读取" : "设备暂无余额数据";
+      })
+      .catch(function () { $("apiMsg").textContent = "读取失败"; });
+  });
+
+  loadSchedule();
+  loadSettings();
+  loadState();
+  setInterval(function () { if (!document.hidden) loadState(); }, 5000);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) loadState(); });
+})();
+</script>
+</body>
+</html>
