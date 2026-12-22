@@ -443,15 +443,15 @@ def render(
         span = f"{head.get('start', '')} - {head.get('end', '')}"
 
         if highlight:
-            # 即将上课：反色块，状态和上课时间合并成一行大字
+            # 即将上课：反色块，状态一行大字（时间在下方单独显示，标题不再重复时间点）
             draw.rectangle([12, 156, WIDTH - 12, 336], fill=BLUE)
             text_color = WHITE
-            headline = f"即将开始 · {head.get('start', '')} 上课"
+            headline = "即将开始"
             headline_color = WHITE
         elif running:
-            # 正在上课：小红字，突出「几点下课」
+            # 正在上课：小红字（下课时间在下方单独显示）
             text_color = BLACK
-            headline = f"正在上 · {head.get('end', '')} 下课"
+            headline = "正在上"
             headline_color = RED
         else:
             text_color = BLACK

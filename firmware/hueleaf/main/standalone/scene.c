@@ -471,11 +471,9 @@ uint32_t scene_build(const ss_schedule_t *schedule,
         if (soon) {
             add_fill(12, 146, 468, 326, COLOR_BLUE, true);
             text_color = COLOR_WHITE;
-            snprintf(buf, sizeof(buf), "即将开始 · %s 上课", head->start);
-            add_text(28, 150, 24, COLOR_WHITE, ALIGN_LEFT, buf, true);
+            add_text(28, 152, 24, COLOR_WHITE, ALIGN_LEFT, "即将开始", true);
         } else if (running) {
-            snprintf(buf, sizeof(buf), "正在上 · %s 下课", head->end);
-            add_text(28, 150, 24, COLOR_RED, ALIGN_LEFT, buf, true);
+            add_text(28, 152, 24, COLOR_RED, ALIGN_LEFT, "正在上", true);
         } else {
             const char *headline = "下一节";
             if (view.is_today) {
@@ -485,27 +483,27 @@ uint32_t scene_build(const ss_schedule_t *schedule,
             } else {
                 headline = view.title;
             }
-            add_text(28, 150, 24, COLOR_BLUE, ALIGN_LEFT, headline, true);
+            add_text(28, 152, 24, COLOR_BLUE, ALIGN_LEFT, headline, true);
         }
 
         const ss_font_t *huge = font_get(38);
         const ss_font_t *big = font_get(34);
         const char *name = head->name[0] ? head->name : "?";
         if (huge != NULL && font_text_width(huge, name) <= 420) {
-            add_text(28, 178, 38, text_color, ALIGN_LEFT, name, true);
+            add_text(28, 188, 38, text_color, ALIGN_LEFT, name, true);
         } else if (big != NULL && font_text_width(big, name) <= 420) {
-            add_text(28, 180, 34, text_color, ALIGN_LEFT, name, true);
+            add_text(28, 190, 34, text_color, ALIGN_LEFT, name, true);
         } else {
             fit_text(24, name, 420, buf, sizeof(buf));
-            add_text(28, 188, 24, text_color, ALIGN_LEFT, buf, true);
+            add_text(28, 196, 24, text_color, ALIGN_LEFT, buf, true);
         }
 
         snprintf(buf, sizeof(buf), "%s - %s", head->start, head->end);
-        add_text(28, 232, 24, text_color, ALIGN_LEFT, buf, true);
+        add_text(28, 234, 34, text_color, ALIGN_LEFT, buf, true);
 
         if (head->room[0]) {
             fit_text(24, head->room, 420, buf, sizeof(buf));
-            add_text(28, 264, 24, text_color, ALIGN_LEFT, buf, true);
+            add_text(28, 280, 24, text_color, ALIGN_LEFT, buf, true);
         }
 
         if (running) {

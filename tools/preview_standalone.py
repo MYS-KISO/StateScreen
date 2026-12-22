@@ -341,6 +341,13 @@ def minutes_to_next_course(schedule, now):
 
 SS_MAX_ALERTS = 4
 
+# 课程卡片主区排版（与固件 scene.c 保持同步）：C 方案（时间 34 号放大）
+CARD_LAYOUT = {
+    "name_y": 188, "name_y_34": 190, "name_y_24": 196,
+    "span_y": 234, "span_size": 34,
+    "room_y": 280, "room_size": 24,
+}
+
 
 def _alert_level_text(level: str, title: str) -> str:
     """等级文字：优先 level；缺失时从标题的「X色预警」兜底。"""
@@ -467,9 +474,9 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
         if soon:
             s.fill(12, 146, 468, 326, BLUE)
             text_color = WHITE
-            s.text(28, 150, 24, WHITE, 0, f"即将开始 · {head.get('start', '')} 上课")
+            s.text(28, 152, 24, WHITE, 0, "即将开始")
         elif running:
-            s.text(28, 150, 24, RED, 0, f"正在上 · {head.get('end', '')} 下课")
+            s.text(28, 152, 24, RED, 0, "正在上")
         else:
             if view["is_today"]:
                 headline = "下一节"
@@ -477,18 +484,21 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
                 headline = "明天"
             else:
                 headline = view["title"]
-            s.text(28, 150, 24, BLUE, 0, headline)
+            s.text(28, 152, 24, BLUE, 0, headline)
 
         name = head.get("name") or "?"
+        lay = CARD_LAYOUT
         if 38 in fonts and fonts[38].width(name) <= 420:
-            s.text(28, 178, 38, text_color, 0, name)
+            s.text(28, lay["name_y"], 38, text_color, 0, name)
         elif fonts[34].width(name) <= 420:
-            s.text(28, 180, 34, text_color, 0, name)
+            s.text(28, lay["name_y_34"], 34, text_color, 0, name)
         else:
-            s.text(28, 188, 24, text_color, 0, fit_text(fonts[24], name, 420))
-        s.text(28, 232, 24, text_color, 0, f"{head.get('start', '')} - {head.get('end', '')}")
+            s.text(28, lay["name_y_24"], 24, text_color, 0, fit_text(fonts[24], name, 420))
+        s.text(28, lay["span_y"], lay["span_size"], text_color, 0,
+               f"{head.get('start', '')} - {head.get('end', '')}")
         if head.get("room"):
-            s.text(28, 264, 24, text_color, 0, fit_text(fonts[24], head["room"], 420))
+            s.text(28, lay["room_y"], lay["room_size"], text_color, 0,
+                   fit_text(fonts[lay["room_size"]], head["room"], 420))
 
         if running:
             s.fill(444, 150, 445, 322, BLACK)
