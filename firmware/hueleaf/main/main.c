@@ -293,7 +293,12 @@ static void state_task(void *arg)
         }
 
         int to_next = schedule_minutes_to_next(&s_schedule, now);
-        bool idle_long = standby_idle_min > 0 &&
+        /* 下课后先保持主画面 SS_AFTER_CLASS_HOLD_MIN 分钟（如最后一节课刚下课），
+         * 缓冲期内不进入待机，免得一下课就切走画面。 */
+        int since_class_end = schedule_minutes_since_class_end(&s_schedule, now);
+        bool after_class_hold = since_class_end >= 0 &&
+                                since_class_end < SS_AFTER_CLASS_HOLD_MIN;
+        bool idle_long = standby_idle_min > 0 && !after_class_hold &&
                          (to_next < 0 || to_next >= standby_idle_min);
         bool standby_ready = standby_image_present();
         bool want_standby = idle_long && (standby_ready || standby_active) &&

@@ -537,3 +537,36 @@ int schedule_minutes_to_next(const ss_schedule_t *schedule, time_t now)
     }
     return best;
 }
+
+int schedule_minutes_since_class_end(const ss_schedule_t *schedule, time_t now)
+{
+    if (schedule == NULL) {
+        return -1;
+    }
+    struct tm tm;
+    if (localtime_r(&now, &tm) == NULL) {
+        return -1;
+    }
+    int today_days = schedule_days_from_civil(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+    int now_min = tm.tm_hour * 60 + tm.tm_min;
+    int wd = weekday_from_days(today_days);
+    bool week_valid = schedule->has_term_start;
+    int week = week_valid ? floor_div(today_days - schedule->term_start_day, 7) + 1 : 0;
+    int since = -1;
+    for (int i = 0; i < schedule->course_count; ++i) {
+        const ss_course_t *c = &schedule->courses[i];
+        if (c->day != wd || !course_in_week(c, week, week_valid)) {
+            continue;
+        }
+        int start_min = schedule_minutes(c->start);
+        int end_min = schedule_minutes(c->end[0] ? c->end : c->start);
+        if (end_min <= start_min || end_min > now_min) {
+            continue; /* 时间无效、还没结束或正在上课 */
+        }
+        int delta = now_min - end_min;
+        if (since < 0 || delta < since) {
+            since = delta; /* 取最近一次下课 */
+        }
+    }
+    return since;
+}

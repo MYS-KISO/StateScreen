@@ -191,20 +191,44 @@ class StandalonePreviewTests(unittest.TestCase):
         self.assertIn("▲ 大雾", lines)
         self.assertIn("▲ 寒潮", lines)
         self.assertIn("▲ 大风", lines)
-        colors = {}
+        # 三个短标签宽度放得下：同一行（y=56）从右往左排列
+        row0 = {}
         for e in scene.elems:
-            if e[2] in (56, 77, 98) and e[4] == e[2] + 19:
+            if e[2] == 56 and e[4] == 75:
                 if e[0] == "fill":
-                    colors[e[2]] = e[5]
+                    row0[e[1]] = e[5]
                 elif e[0] == "dfill":
-                    colors[e[2]] = (e[5], e[6])
-        self.assertEqual(colors, {56: preview.YELLOW, 77: preview.BLUE,
-                                  98: (preview.RED, preview.YELLOW)})
-        # 超过 4 条时最后一行加 +N
+                    row0[e[1]] = (e[5], e[6])
+        self.assertEqual(set(row0.values()),
+                         {preview.YELLOW, preview.BLUE, (preview.RED, preview.YELLOW)})
+        # 一行排满后换到下一行（y=77）
+        long_alerts = [{"text": f"雷雨大风橙色预警{i}", "level": "橙色"} for i in range(3)]
+        scene = preview.build_scene(FONTS, SCHEDULE,
+                                    {**base, "alerts": long_alerts, "alert_count": 3}, {}, now)
+        rows = {e[2] for e in scene.elems
+                if e[0] == "dfill" and e[4] == e[2] + 19}
+        self.assertGreaterEqual(len(rows), 2)
+        # 超过 4 条时最后一条加 +N
         many = [{"text": f"预警{i}", "level": "黄色"} for i in range(6)]
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alerts": many, "alert_count": 6}, {}, now)
         self.assertTrue(any("+2" in t for t in _texts(scene)))
+
+    def test_rain_and_alert_coexist(self):
+        now = datetime(2026, 9, 14, 8, 30)
+        weather = {**WEATHER, "rain_stop_in_hours": 3,
+                   "alerts": [{"text": "大风", "level": "蓝色"}]}
+        scene = preview.build_scene(FONTS, SCHEDULE, weather, {}, now)
+        lines = _texts(scene)
+        self.assertIn("▲ 大风", lines)
+        self.assertIn("3h后雨停", lines)
+        # 预警在第一行（y=56），雨停提示单独占下一行（y=77）
+        alert_rows = {e[2] for e in scene.elems
+                      if e[0] == "fill" and e[4] == e[2] + 19 and e[5] == preview.BLUE}
+        rain_rows = {e[2] for e in scene.elems
+                     if e[0] == "outline" and e[4] == e[2] + 19}
+        self.assertEqual(alert_rows, {56})
+        self.assertEqual(rain_rows, {77})
 
     def test_rain_hint_formats(self):
         now = datetime(2026, 9, 14, 8, 30)

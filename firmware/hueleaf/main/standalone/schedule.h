@@ -71,6 +71,12 @@ void schedule_today_view(const ss_schedule_t *schedule, time_t now, ss_course_vi
  */
 int schedule_minutes_to_next(const ss_schedule_t *schedule, time_t now);
 
+/*
+ * 距今天最近一次下课的分钟数（用于下课后的缓冲期）：
+ *   今天还没有课结束返回 -1；刚下课返回 0；否则返回 >= 1 的分钟数。
+ */
+int schedule_minutes_since_class_end(const ss_schedule_t *schedule, time_t now);
+
 int schedule_minutes(const char *hhmm);
 int schedule_days_from_civil(int y, int m, int d);
 void schedule_date_from_days(int days, int *y, int *m, int *d);

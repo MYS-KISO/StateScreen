@@ -55,7 +55,7 @@ I2C 设备地址：AXP2101 `0x34`、PCF8563 `0x51`、MSA321 `0x62`。
 | **BOOT 单击** | **画面旋转 90°**（竖屏/横屏切换，官方/社区固件功能；本项目 `main.c` 未接入） |
 | BOOT 长按 | 社区固件里是开临时 Wi-Fi 热点 |
 
-首次配网热点 `Eink E6 3.7` 固定为 **5GHz 36 信道**，手机需支持 5GHz。
+首次配网热点 `Eink E6 3.7` 固定在 **2.4GHz 信道 6**（`wifi_mgr.h` 的 `WIFI_AP_CHANNEL`）。
 
 ## 开发方式
 
@@ -84,7 +84,7 @@ esptool.py --chip esp32c5 write_flash 0x0 examples/3.7einkDvb/firmware/3.7einkDv
 
 - 平时用电池，500mAh 够撑数周（取决于刷新频率）
 - 充电直接插 USB-C，AXP2101 会按 0.2C / 0.5C / 1C 档位充
-- 配网热点默认是 **5GHz 36 信道**，手机要支持 5GHz 才能连上
+- 配网热点默认是 **2.4GHz 信道 6**，手机或电脑都能连；配网时只扫描/连接 2.4G 热点
 
 ## 安全提醒
 

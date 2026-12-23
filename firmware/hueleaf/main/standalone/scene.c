@@ -356,25 +356,28 @@ uint32_t scene_build(const ss_schedule_t *schedule,
         int weather_text_w = weather_font ? font_text_width(weather_font, buf) : 200;
         add_text(20, 56, 34, COLOR_BLUE, ALIGN_LEFT, buf, true);
 
-        /* 预警：多条全部堆叠展示（最多 SS_MAX_ALERTS 行，按等级从高到低），
-         * 每条用自己的等级颜色；框内只显示种类（type，如 寒潮/大雾/低温）。 */
+        /* 右侧小标签（预警 + 雨停提示）：横向从右往左排，排满换行；
+         * 预警优先，雨停/降雨提示单独占一行（排在预警下面）。
+         * 每条预警用自己等级的颜色；框内只显示种类（type，如 寒潮/大雾/低温）。 */
+        const ss_font_t *small = font_get(17);
+        int max_box_w = 460 - (20 + weather_text_w + 10);
+        if (max_box_w > 300) {
+            max_box_w = 300;
+        }
+        if (max_box_w < 96) {
+            max_box_w = 96;
+        }
+        int x_min = 460 - max_box_w;
+        int row = 0;
+        int right = 460;
+
         if (weather->alert_count > 0 && weather->alerts[0][0]) {
-            const ss_font_t *small = font_get(17);
             int rows = weather->alert_count > SS_MAX_ALERTS ? SS_MAX_ALERTS
                                                               : (int)weather->alert_count;
-            /* 右列最大宽度：不与左侧天气大字、高低温行重叠 */
-            int max_box_w = 460 - (20 + weather_text_w + 10);
-            if (max_box_w > 300) {
-                max_box_w = 300;
-            }
-            if (max_box_w < 96) {
-                max_box_w = 96;
-            }
             for (int i = 0; i < rows; ++i) {
                 if (weather->alerts[i][0] == '\0') {
                     break;
                 }
-                int top = 56 + i * 21;
                 int text_max_w = max_box_w - 30;
                 char suffix[16] = "";
                 if (i == rows - 1 && weather->alert_count > rows) {
@@ -399,7 +402,15 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                 if (box_w > max_box_w) {
                     box_w = max_box_w;
                 }
-                int box_x = 460 - box_w;
+                if (right < 460 && right - box_w < x_min) {
+                    row++;
+                    right = 460;
+                }
+                if (row >= 4) {
+                    break;
+                }
+                int box_x = right - box_w;
+                int top = 56 + row * 21;
                 uint8_t lv = weather->alert_levels[i];
                 uint8_t bg = COLOR_RED, fg = COLOR_WHITE;
                 bool orange = false;
@@ -414,32 +425,42 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                     fg = COLOR_BLACK;
                 }
                 if (orange) {
-                    add_dither_fill(box_x, top, 460, top + 19, COLOR_RED, COLOR_YELLOW, true);
+                    add_dither_fill(box_x, top, right, top + 19, COLOR_RED, COLOR_YELLOW, true);
                 } else {
-                    add_fill(box_x, top, 460, top + 19, bg, true);
+                    add_fill(box_x, top, right, top + 19, bg, true);
                 }
                 add_text(box_x + box_w / 2, top - 1, 17, fg, ALIGN_CENTER, buf, true);
+                right = box_x - 6;
             }
-        } else if (weather->rain_stop_in_hours > 0 || weather->rain_in_hours > 0) {
+        }
+
+        if (weather->rain_stop_in_hours > 0 || weather->rain_in_hours > 0) {
             if (weather->rain_stop_in_hours > 0) {
                 snprintf(buf, sizeof(buf), "%dh后雨停", weather->rain_stop_in_hours);
             } else {
                 snprintf(buf, sizeof(buf), "%dh后%s", weather->rain_in_hours,
                          weather->rain_text[0] ? weather->rain_text : "小雨");
             }
-            const ss_font_t *small = font_get(17);
-            int text_w = small ? font_text_width(small, buf) : 120;
-            int box_w = text_w + 30;
-            if (box_w < 140) {
-                box_w = 140;
+            if (row > 0 || right != 460) {
+                /* 雨停提示单独占一行，排在预警下面 */
+                row++;
+                right = 460;
             }
-            if (box_w > 440) {
-                box_w = 440;
-                fit_text(17, buf, box_w - 16, buf, sizeof(buf));
+            if (row < 4) {
+                int text_w = small ? font_text_width(small, buf) : 120;
+                if (text_w + 30 > max_box_w) {
+                    fit_text(17, buf, max_box_w - 30, buf, sizeof(buf));
+                    text_w = small ? font_text_width(small, buf) : 120;
+                }
+                int box_w = text_w + 30;
+                if (box_w > max_box_w) {
+                    box_w = max_box_w;
+                }
+                int box_x = right - box_w;
+                int top = 56 + row * 21;
+                add_outline(box_x, top, right, top + 19, COLOR_BLUE, 2, true);
+                add_text(box_x + box_w / 2, top - 1, 17, COLOR_BLUE, ALIGN_CENTER, buf, true);
             }
-            int box_x = 460 - box_w;
-            add_outline(box_x, 58, 460, 100, COLOR_BLUE, 2, true);
-            add_text(box_x + box_w / 2, 68, 17, COLOR_BLUE, ALIGN_CENTER, buf, true);
         }
 
         if (weather->has_high_low) {

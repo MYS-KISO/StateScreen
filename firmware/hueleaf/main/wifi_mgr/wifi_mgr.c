@@ -22,7 +22,7 @@ static const char *TAG = "wifi";
 #define NVS_KEY_PASS    "pass"
 #define GOT_IP_BIT      BIT0
 #define STA_FAIL_BIT    BIT1
-#define BOOT_WAIT_MS    12000
+#define BOOT_WAIT_MS    20000
 #define SCAN_MAX        24
 
 static EventGroupHandle_t s_events;
@@ -32,6 +32,8 @@ static esp_netif_t *s_sta_netif;
 static wifi_mgr_ready_cb_t s_ready_cb;
 static volatile bool s_sta_up;
 static volatile bool s_ap_up;
+/* 扫描/切换配网 AP 期间挂起事件里的自动重连，避免和手动 connect/scan 打架 */
+static volatile bool s_suspend_connect;
 static char s_sta_ip[16];
 static char s_ssid[33];
 static char s_pass[65];
@@ -47,12 +49,22 @@ static void stop_retry_timer(void)
     }
 }
 
+static void schedule_sta_retry(void);
+
 static void retry_timer_cb(void *arg)
 {
     (void)arg;
-    if (s_ssid[0] && !s_sta_up) {
+    if (s_ssid[0] && !s_sta_up && !s_suspend_connect) {
         ESP_LOGI(TAG, "STA reconnect (retry %d)", s_retry);
-        (void)esp_wifi_connect();
+        esp_err_t err = esp_wifi_connect();
+        /* ESP_ERR_WIFI_CONN = 已在连接中，等 DISCONNECTED/GOT_IP 事件即可；
+         * 其他错误（例如扫描中返回 ERROR_STATE）不会产生事件，必须重新排期，
+         * 否则重试链会在这里永久中断。 */
+        if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
+            ESP_LOGW(TAG, "STA reconnect failed: %s, reschedule", esp_err_to_name(err));
+            s_retry++;
+            schedule_sta_retry();
+        }
     }
 }
 
@@ -123,9 +135,13 @@ static void apply_radio(bool with_ap)
 {
     esp_err_t err;
 #if CONFIG_IDF_TARGET_ESP32C5
-    err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+    /* ESP32-C5 单射频：AP 固定在 2.4G（信道 6）时，STA 也只能呆在 2.4G。
+     * 若这里保持 BAND_AUTO，同名双频 SSID 会优先选到信号更强的 5G BSSID，
+     * 结果 AP 2.4G + STA 5G 无法同时工作，回退配网热点后 STA 永远连不回；
+     * 配网时配网页也会因为选 5G 那条而失败。所以 AP 存在时强制 2.4G-only。 */
+    err = esp_wifi_set_band_mode(with_ap ? WIFI_BAND_MODE_2G_ONLY : WIFI_BAND_MODE_AUTO);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "band AUTO: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "band %s: %s", with_ap ? "2G" : "AUTO", esp_err_to_name(err));
     }
 #endif
     err = esp_wifi_set_country_code("CN", true);
@@ -197,22 +213,42 @@ static esp_err_t config_sta(const char *ssid, const char *pass)
     return esp_wifi_set_config(WIFI_IF_STA, &sta);
 }
 
-static esp_err_t start_apsta(void)
+static esp_err_t start_apsta(bool connect_sta)
 {
+    /* 模式切换会触发 STA_DISCONNECTED；挂起自动重连，等 radio 与 AP 配置好后
+     * 由本函数统一发起连接，避免在 apply_radio() 设置频段/协议的过程中打断认证。 */
+    s_suspend_connect = true;
+    stop_retry_timer();
     esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) {
+        s_suspend_connect = false;
+        return err;
+    }
     err = config_ap();
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) {
+        s_suspend_connect = false;
+        return err;
+    }
     err = esp_wifi_start();
-    if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) return err;
+    if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
+        s_suspend_connect = false;
+        return err;
+    }
     apply_radio(true);
     (void)config_ap();
     s_ap_up = true;
+    s_retry = 0;
     ESP_LOGI(TAG, "provision AP \"%s\"  open  %s", WIFI_AP_SSID, WIFI_AP_URL);
     /* STA 也继续在后台尝试（射频参数已经就绪，此时再发起连接不会被改写打断） */
-    if (s_ssid[0] && !s_sta_up) {
-        (void)esp_wifi_connect();
+    if (connect_sta && s_ssid[0] && !s_sta_up) {
+        (void)config_sta(s_ssid, s_pass);
+        esp_err_t cerr = esp_wifi_connect();
+        if (cerr != ESP_OK && cerr != ESP_ERR_WIFI_CONN) {
+            ESP_LOGW(TAG, "AP fallback STA connect: %s", esp_err_to_name(cerr));
+            schedule_sta_retry();
+        }
     }
+    s_suspend_connect = false;
     return ESP_OK;
 }
 
@@ -223,6 +259,13 @@ static void stop_ap_keep_sta(void)
     }
     (void)esp_wifi_set_mode(WIFI_MODE_STA);
     s_ap_up = false;
+#if CONFIG_IDF_TARGET_ESP32C5
+    /* AP 已关闭，恢复双频模式（当前仍在 2.4G 连接上，不会触发切换） */
+    esp_err_t err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "band AUTO: %s", esp_err_to_name(err));
+    }
+#endif
     ESP_LOGI(TAG, "SoftAP off, STA only");
 }
 
@@ -256,10 +299,13 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_sta_up = false;
         s_sta_ip[0] = 0;
-        if (s_ssid[0]) {
+        if (s_suspend_connect) {
+            /* 扫描或切换配网 AP 期间：不自动重连，由调用方结束后恢复 */
+        } else if (s_ssid[0]) {
             s_retry++;
             if (s_retry <= 3) {
                 ESP_LOGW(TAG, "STA retry %d", s_retry);
+                stop_retry_timer();
                 (void)esp_wifi_connect();
             } else {
                 /* 连续失败先通知启动流程退回配网 AP，同时继续后台退避重连 */
@@ -341,7 +387,7 @@ esp_err_t wifi_mgr_start(void)
         s_retry = 0;
     }
 
-    return start_apsta();
+    return start_apsta(true);
 }
 
 wifi_mgr_mode_t wifi_mgr_mode(void)
@@ -394,8 +440,10 @@ esp_err_t wifi_mgr_service_url(char *buf, size_t len)
 esp_err_t wifi_mgr_scan_json(char *buf, size_t len)
 {
     /* ESP32-C5 双频全信道扫描：默认 active 扫描每信道最长 1500ms，很容易超过
-     * 网页 20 秒超时，而且扫描期间 5GHz 配网热点会暂停。这里缩短每信道时间，
-     * 并设置 home_chan_dwell_time 让扫描间隙回到 AP 所在信道。 */
+     * 网页 20 秒超时，而且扫描期间配网 AP（2.4G）会暂停。这里缩短每信道时间，
+     * 并设置 home_chan_dwell_time 让扫描间隙回到 AP 所在信道。
+     * 配网/回退 AP 时 band 被限定 2.4G-only，因此列表只会有 2.4G 热点
+     *（避免同名双频选到 5G 后，AP 2.4G + STA 5G 单射频冲突连不上）。 */
     wifi_scan_config_t scan = {
         .show_hidden = false,
         .scan_type = WIFI_SCAN_TYPE_ACTIVE,
@@ -412,11 +460,22 @@ esp_err_t wifi_mgr_scan_json(char *buf, size_t len)
         return ESP_ERR_INVALID_ARG;
     }
     if (!s_ap_up && !s_sta_up) {
-        if (start_apsta() != ESP_OK) {
+        if (start_apsta(false) != ESP_OK) {
             snprintf(buf, len, "{\"ok\":false,\"err\":\"wifi_start\"}");
             return ESP_FAIL;
         }
         vTaskDelay(pdMS_TO_TICKS(200));
+    }
+
+    /* STA 未连上时可能正处于后台重连（connecting），此时 scan_start 会被驱动
+     * 拒绝（ESP_ERR_WIFI_STATE）：先挂起自动重连并断开 STA，扫描完再恢复。 */
+    bool paused = false;
+    if (s_ssid[0] && !s_sta_up) {
+        s_suspend_connect = true;
+        stop_retry_timer();
+        (void)esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(120));
+        paused = true;
     }
 
     int64_t scan_t0 = esp_timer_get_time();
@@ -425,35 +484,46 @@ esp_err_t wifi_mgr_scan_json(char *buf, size_t len)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "scan failed (%lld ms): %s", (long long)scan_ms, esp_err_to_name(err));
         snprintf(buf, len, "{\"ok\":false,\"err\":\"%s\"}", esp_err_to_name(err));
-        return err;
-    }
-    err = esp_wifi_scan_get_ap_records(&n, rec);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "scan records failed (%lld ms): %s", (long long)scan_ms,
-                 esp_err_to_name(err));
-        snprintf(buf, len, "{\"ok\":false,\"err\":\"scan\"}");
-        return err;
-    }
-    ESP_LOGI(TAG, "scan done: %u aps in %lld ms", (unsigned)n, (long long)scan_ms);
-
-    size_t off = (size_t)snprintf(buf, len, "{\"ok\":true,\"aps\":[");
-    for (uint16_t i = 0; i < n && off + 80 < len; i++) {
-        char ssid[33] = { 0 };
-        memcpy(ssid, rec[i].ssid, sizeof(rec[i].ssid));
-        for (char *p = ssid; *p; p++) {
-            if (*p == '"' || *p == '\\') {
-                *p = ' ';
+    } else {
+        err = esp_wifi_scan_get_ap_records(&n, rec);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "scan records failed (%lld ms): %s", (long long)scan_ms,
+                     esp_err_to_name(err));
+            snprintf(buf, len, "{\"ok\":false,\"err\":\"scan\"}");
+        } else {
+            ESP_LOGI(TAG, "scan done: %u aps in %lld ms", (unsigned)n, (long long)scan_ms);
+            size_t off = (size_t)snprintf(buf, len, "{\"ok\":true,\"aps\":[");
+            for (uint16_t i = 0; i < n && off + 80 < len; i++) {
+                char ssid[33] = { 0 };
+                memcpy(ssid, rec[i].ssid, sizeof(rec[i].ssid));
+                for (char *p = ssid; *p; p++) {
+                    if (*p == '"' || *p == '\\') {
+                        *p = ' ';
+                    }
+                }
+                const char *band = rec[i].primary >= 36 ? "5G" : "2.4G";
+                off += (size_t)snprintf(buf + off, len - off,
+                                        "%s{\"ssid\":\"%s\",\"rssi\":%d,\"auth\":%d,\"band\":\"%s\"}",
+                                        i ? "," : "", ssid, rec[i].rssi, (int)rec[i].authmode, band);
+            }
+            if (off + 3 < len) {
+                memcpy(buf + off, "]}", 3);
             }
         }
-        const char *band = rec[i].primary >= 36 ? "5G" : "2.4G";
-        off += (size_t)snprintf(buf + off, len - off,
-                                "%s{\"ssid\":\"%s\",\"rssi\":%d,\"auth\":%d,\"band\":\"%s\"}",
-                                i ? "," : "", ssid, rec[i].rssi, (int)rec[i].authmode, band);
     }
-    if (off + 3 < len) {
-        memcpy(buf + off, "]}", 3);
+
+    if (paused) {
+        s_suspend_connect = false;
+        if (s_ssid[0] && !s_sta_up) {
+            if (s_retry < 4) {
+                s_retry = 4;
+            } else {
+                s_retry++;
+            }
+            schedule_sta_retry();
+        }
     }
-    return ESP_OK;
+    return err;
 }
 
 esp_err_t wifi_mgr_connect(const char *ssid, const char *password)
@@ -474,17 +544,37 @@ esp_err_t wifi_mgr_connect(const char *ssid, const char *password)
         xEventGroupClearBits(s_events, STA_FAIL_BIT | GOT_IP_BIT);
     }
 
+    /* 配网期间处于 APSTA 模式（AP 2.4G），STA 也限定 2.4G（见 apply_radio 注释） */
     if (!s_ap_up) {
-        esp_err_t start_err = start_apsta();
+        esp_err_t start_err = start_apsta(false);
         if (start_err != ESP_OK) return start_err;
     } else {
         esp_err_t mode_err = esp_wifi_set_mode(WIFI_MODE_APSTA);
         if (mode_err != ESP_OK) return mode_err;
     }
+
+    /* 挂起事件自动重连，避免 disconnect 触发的 connect 与本函数重复调用，
+     * 导致第二次 connect 返回 ESP_ERR_WIFI_CONN(已在连接中) 被网页当成失败。 */
+    s_suspend_connect = true;
     esp_err_t err = config_sta(s_ssid, s_pass);
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) {
+        s_suspend_connect = false;
+        return err;
+    }
     (void)esp_wifi_disconnect();
-    return esp_wifi_connect();
+    vTaskDelay(pdMS_TO_TICKS(60));
+    err = esp_wifi_connect();
+    s_suspend_connect = false;
+    if (err == ESP_ERR_WIFI_CONN) {
+        err = ESP_OK; /* 已在连接中，等事件即可 */
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "connect start failed: %s, retry in background", esp_err_to_name(err));
+        s_retry = 4;
+        schedule_sta_retry();
+        return ESP_OK; /* 让网页显示 connecting，后台继续重试 */
+    }
+    return ESP_OK;
 }
 
 esp_err_t wifi_mgr_clear_creds(void)
@@ -497,7 +587,7 @@ esp_err_t wifi_mgr_clear_creds(void)
     s_retry = 0;
     unlock();
     save_creds("", "");
-    return start_apsta();
+    return start_apsta(false);
 }
 
 void wifi_mgr_set_ready_cb(wifi_mgr_ready_cb_t cb)

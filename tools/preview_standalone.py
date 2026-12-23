@@ -403,55 +403,65 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
             if (weather.get("alert") or "").strip():
                 alerts = [{"text": weather["alert"], "level": weather.get("alert_level") or ""}]
         count = max(len(alerts), int(weather.get("alert_count") or 0))
-        if alerts:
-            rows = min(len(alerts), SS_MAX_ALERTS)
+        # 右侧小标签（预警 + 雨停提示）：横向从右往左排，排满换行；
+        # 预警优先，雨停提示作为蓝色描边标签跟在后面，两者可同时显示。
+        chips = []
+        rows = min(len(alerts), SS_MAX_ALERTS)
+        for i in range(rows):
+            item = alerts[i] or {}
+            kind = (item.get("text") or "").strip()
+            if not kind:
+                break
+            suffix = f" +{count - rows}" if (i == rows - 1 and count > rows) else ""
+            level = _alert_level_text(item.get("level") or "", kind)
+            chips.append(("alert", f"▲ {kind}{suffix}", level))
+        rain_text = ""
+        if weather.get("rain_stop_in_hours"):
+            rain_text = f"{weather['rain_stop_in_hours']}h后雨停"
+        elif weather.get("rain_in_hours"):
+            rain_text = (f"{weather['rain_in_hours']}h后"
+                         f"{weather.get('rain_text') or '小雨'}")
+        if rain_text:
+            chips.append(("rain", rain_text, ""))
+
+        if chips:
             max_box_w = max(96, min(300, 460 - (20 + weather_text_w + 10)))
-            for i in range(rows):
-                item = alerts[i] or {}
-                kind = (item.get("text") or "").strip()
-                if not kind:
+            x_min = 460 - max_box_w
+            row = 0
+            right = 460
+            for kind, text, level in chips:
+                if fonts[17].width(text) + 30 > max_box_w:
+                    text = fit_text(fonts[17], text, max_box_w - 30)
+                box_w = fonts[17].width(text) + 30
+                if right < 460 and right - box_w < x_min:
+                    row += 1
+                    right = 460
+                if kind == "rain" and right != 460:
+                    # 雨停提示单独占一行（排在预警下面）
+                    row += 1
+                    right = 460
+                if row >= 4:
                     break
-                top = 56 + i * 21
-                suffix = f" +{count - rows}" if (i == rows - 1 and count > rows) else ""
-                text = f"▲ {kind}"
-                text_max_w = max_box_w - 30
-                suffix_w = fonts[17].width(suffix)
-                if fonts[17].width(text) + suffix_w > text_max_w:
-                    text = fit_text(fonts[17], text, text_max_w - suffix_w)
-                text += suffix
-                box_w = min(max_box_w, fonts[17].width(text) + 30)
-                box_x = 460 - box_w
-                level = _alert_level_text(item.get("level") or "", kind)
-                if "橙" in level:
+                box_x = right - box_w
+                top = 56 + row * 21
+                if kind == "rain":
+                    s.outline(box_x, top, right, top + 19, BLUE, 2)
+                    fg = BLUE
+                elif "橙" in level:
                     # 六色屏无橙：红+黄 2×2 抖动混色，黑字
-                    s.dither_fill(box_x, top, 460, top + 19, RED, YELLOW)
+                    s.dither_fill(box_x, top, right, top + 19, RED, YELLOW)
                     fg = BLACK
                 elif "黄" in level:
-                    s.fill(box_x, top, 460, top + 19, YELLOW)
+                    s.fill(box_x, top, right, top + 19, YELLOW)
                     fg = BLACK
                 elif "蓝" in level:
-                    s.fill(box_x, top, 460, top + 19, BLUE)
+                    s.fill(box_x, top, right, top + 19, BLUE)
                     fg = WHITE
                 else:  # 红色/未知
-                    s.fill(box_x, top, 460, top + 19, RED)
+                    s.fill(box_x, top, right, top + 19, RED)
                     fg = WHITE
                 s.text(box_x + box_w // 2, top - 1, 17, fg, 1, text)
-        else:
-            rain_text = ""
-            if weather.get("rain_stop_in_hours"):
-                rain_text = f"{weather['rain_stop_in_hours']}h后雨停"
-            elif weather.get("rain_in_hours"):
-                rain_text = (f"{weather['rain_in_hours']}h后"
-                             f"{weather.get('rain_text') or '小雨'}")
-            if rain_text:
-                tw = fonts[17].width(rain_text)
-                box_w = max(140, tw + 30)
-                if box_w > 440:
-                    box_w = 440
-                    rain_text = fit_text(fonts[17], rain_text, box_w - 16)
-                box_x = 460 - box_w
-                s.outline(box_x, 58, 460, 100, BLUE, 2)
-                s.text(box_x + box_w // 2, 68, 17, BLUE, 1, rain_text)
+                right = box_x - 6
         if weather.get("high") and weather.get("low"):
             s.text(20, 102, 17, BLUE, 0, f"最高 {weather['high']} / 最低 {weather['low']}")
     else:
