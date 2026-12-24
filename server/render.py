@@ -32,7 +32,7 @@ EPD037A02，3.7 英寸，480×720（竖放），六色：
     │ 10:15 - 11:50                │
     │ 教一 105                     │
     ├──────────────────────────────┤
-    │ 今日课程                      │
+    │ 今日其余课程                  │
     │ 13:00  大学体育              │
     │        体育馆                 │
     │ 14:55  形势与政策             │
@@ -172,14 +172,14 @@ def today_view(schedule: dict, now: datetime) -> tuple[str, list[dict], bool]:
         if _minutes(c.get("end", c.get("start", "00:00"))) > now_min
     ]
     if remaining:
-        return "今日课程", remaining, True
+        return "今日其余课程", remaining, True
 
     for offset in range(1, 8):
         day = now.date() + timedelta(days=offset)
         day_courses = _courses_on(schedule, day, _current_week(schedule, day))
         if not day_courses:
             continue
-        title = "明日课程" if offset == 1 else f"{day.month}/{day.day} 课程"
+        title = "明日其余课程" if offset == 1 else f"{day.month}/{day.day} 其余课程"
         return title, day_courses, False
 
     return "暂无课程", [], False
@@ -403,20 +403,21 @@ def render(
 
         kind, hint = _weather_hint(weather)
         if kind == "alert":
-            # 预警：按等级整块反色（红/橙→红底白字，黄→黄底黑字，蓝→蓝底白字）
+            # 预警：按等级反色圆角标签（红/橙→红底白字，黄→黄底黑字，蓝→蓝底白字）
             bg, fg = _alert_style(weather)
             text = f"▲ {hint}"
             font = _font(cfg, 17, bold=True)
             box_w = max(150, int(draw.textlength(text, font=font)) + 30)
             box_x = WIDTH - 20 - box_w
-            draw.rectangle([box_x, 62, WIDTH - 20, 104], fill=bg)
+            draw.rounded_rectangle([box_x, 62, WIDTH - 20, 104], radius=4, fill=bg)
             draw.text((box_x + box_w / 2, 83), text, font=font, fill=fg, anchor="mm")
         elif kind == "rain":
-            # 降水：蓝色描边 + 蓝字
+            # 降水：蓝色圆角描边 + 蓝字
             font = _font(cfg, 17, bold=True)
             box_w = max(140, int(draw.textlength(hint, font=font)) + 30)
             box_x = WIDTH - 20 - box_w
-            draw.rectangle([box_x, 62, WIDTH - 20, 104], outline=BLUE, width=2)
+            draw.rounded_rectangle([box_x, 62, WIDTH - 20, 104], radius=4,
+                                   outline=BLUE, width=2)
             draw.text((box_x + box_w / 2, 83), hint, font=font, fill=BLUE, anchor="mm")
     else:
         draw.text((20, 66), "天气未接入", font=_font(cfg, 24), fill=BLACK)
@@ -449,23 +450,27 @@ def render(
             headline = "即将开始"
             headline_color = WHITE
         elif running:
-            # 正在上课：小红字（下课时间在下方单独显示）
+            # 正在上课：红底白字圆角标签（下课时间在下方单独显示）
             text_color = BLACK
             headline = "正在上"
-            headline_color = RED
+            headline_color = WHITE
         else:
             text_color = BLACK
             headline_color = BLUE
             if is_today:
                 headline = "下一节"
-            elif title == "明日课程":
+            elif title == "明日其余课程":
                 headline = "明天"
             else:
                 headline = title
 
-        draw.text(
-            (28, 162), headline, font=_font(cfg, 27, bold=True), fill=headline_color
-        )
+        head_font = _font(cfg, 27, bold=True)
+        if running:
+            tw = draw.textlength(headline, font=head_font)
+            draw.rounded_rectangle([18, 154, 28 + tw + 12, 194], radius=8, fill=RED)
+            draw.text((28, 162), headline, font=head_font, fill=headline_color)
+        else:
+            draw.text((28, 162), headline, font=head_font, fill=headline_color)
 
         name_text, name_size = _fit_name(
             draw, head.get("name", "?"), cfg, WIDTH - 72, 44, 28, bold=True
@@ -477,10 +482,17 @@ def render(
 
         draw.text((28, 254), span, font=_font(cfg, 26, bold=True), fill=text_color)
 
-        if head.get("room"):
+        room_line = ""
+        if head.get("room") and head.get("teacher"):
+            room_line = f"{head['room']}·{head['teacher']}"
+        elif head.get("room"):
+            room_line = head["room"]
+        elif head.get("teacher"):
+            room_line = head["teacher"]
+        if room_line:
             draw.text(
                 (28, 288),
-                head["room"],
+                room_line,
                 font=_font(cfg, 24, bold=True),
                 fill=text_color,
             )
@@ -514,8 +526,12 @@ def render(
                 draw, course.get("name", "?"), cfg, WIDTH - 96 - 20, 24, 18
             )
             draw.text((96, line_y), name_text, font=_font(cfg, name_size), fill=BLACK)
-            if course.get("room"):
-                draw.text((96, line_y + 30), course["room"], font=_font(cfg, 20), fill=BLACK)
+            if course.get("room") or course.get("teacher"):
+                if course.get("room") and course.get("teacher"):
+                    room_line = f"{course['room']}·{course['teacher']}"
+                else:
+                    room_line = course.get("room") or course.get("teacher") or ""
+                draw.text((96, line_y + 30), room_line, font=_font(cfg, 20), fill=BLACK)
             line_y += 70
     else:
         message = "今天没有更多课了" if is_today else "只排了这一节"

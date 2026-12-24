@@ -2,15 +2,15 @@
   "_说明": "示例余额数据（虚构金额）。电费、饭卡单位为元；updated 为最后更新时间（本地时间）。实际使用时由你自己的数据源通过 POST /api/balance 写入。",
   "electricity": {
     "balance": 83.28,
-    "updated": "2026-12-23T10:23:14"
+    "updated": "2026-12-24T10:43:51"
   },
   "meal_card": {
     "balance": 165.7,
-    "updated": "2026-12-23T10:23:14",
+    "updated": "2026-12-24T10:43:51",
     "today_spent": 12.5,
-    "today_date": "12/23",
+    "today_date": "12/24",
     "last_amount": 12.0,
     "last_time": "11:56",
-    "last_date": "12/23"
+    "last_date": "12/24"
   }
 }

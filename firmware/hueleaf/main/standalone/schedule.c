@@ -192,6 +192,10 @@ static bool parse_schedule(ss_schedule_t *schedule, const char *json, size_t len
         if (cJSON_IsString(room)) {
             copy_utf8(c->room, sizeof(c->room), room->valuestring);
         }
+        const cJSON *teacher = cJSON_GetObjectItemCaseSensitive(item, "teacher");
+        if (cJSON_IsString(teacher)) {
+            copy_utf8(c->teacher, sizeof(c->teacher), teacher->valuestring);
+        }
 
         const cJSON *weeks = cJSON_GetObjectItemCaseSensitive(item, "weeks");
         if (cJSON_IsArray(weeks)) {
@@ -362,6 +366,7 @@ esp_err_t schedule_save_uploaded(const char *json, size_t len,
         for (int i = 0; i < tmp->course_count; ++i) {
             collect_missing(tmp->courses[i].name, missing, missing_cap, &used);
             collect_missing(tmp->courses[i].room, missing, missing_cap, &used);
+            collect_missing(tmp->courses[i].teacher, missing, missing_cap, &used);
         }
     }
     free(tmp);
@@ -436,7 +441,7 @@ void schedule_today_view(const ss_schedule_t *schedule, time_t now, ss_course_vi
     }
 
     if (total > 0) {
-        strcpy(view->title, "今日课程");
+        strcpy(view->title, "今日其余课程");
         view->is_today = true;
         view->has_courses = true;
         view->count = total > 4 ? 4 : total;
@@ -473,12 +478,12 @@ void schedule_today_view(const ss_schedule_t *schedule, time_t now, ss_course_vi
 
         if (day_total > 0) {
             if (offset == 1) {
-                strcpy(view->title, "明日课程");
+                strcpy(view->title, "明日其余课程");
                 view->is_tomorrow = true;
             } else {
                 int y, m, d;
                 schedule_date_from_days(day_days, &y, &m, &d);
-                snprintf(view->title, sizeof(view->title), "%d/%d 课程", m, d);
+                snprintf(view->title, sizeof(view->title), "%d/%d 其余课程", m, d);
             }
             view->has_courses = true;
             view->count = day_total > 4 ? 4 : day_total;

@@ -87,7 +87,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_today_running_and_next(self):
         title, courses, is_today = render.today_view(SCHEDULE, datetime(2026, 9, 14, 8, 30))
-        self.assertEqual(title, "今日课程")
+        self.assertEqual(title, "今日其余课程")
         self.assertTrue(is_today)
         self.assertEqual(courses[0]["name"], "课程A")
 
@@ -102,7 +102,7 @@ class ScheduleTests(unittest.TestCase):
 
         title, courses, is_today = render.today_view(SCHEDULE, datetime(2026, 9, 18, 12, 0))
         self.assertFalse(is_today)
-        self.assertEqual(title, "9/21 课程")
+        self.assertEqual(title, "9/21 其余课程")
         self.assertEqual(courses[0]["name"], "课程A")
 
     def test_empty_schedule(self):

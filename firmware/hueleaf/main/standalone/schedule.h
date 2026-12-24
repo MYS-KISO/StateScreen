@@ -11,6 +11,7 @@
 #define SS_MAX_WEEKS 32
 #define SS_COURSE_NAME_LEN 96
 #define SS_COURSE_ROOM_LEN 80
+#define SS_COURSE_TEACHER_LEN 48
 #define SS_COURSE_TIME_LEN 6
 
 typedef struct {
@@ -19,6 +20,7 @@ typedef struct {
     char end[SS_COURSE_TIME_LEN];
     char name[SS_COURSE_NAME_LEN];      /* UTF-8 */
     char room[SS_COURSE_ROOM_LEN];      /* UTF-8 */
+    char teacher[SS_COURSE_TEACHER_LEN];/* UTF-8，可空 */
     uint8_t weeks[SS_MAX_WEEKS];        /* 空表示每周都上 */
     uint8_t week_count;
 } ss_course_t;
@@ -31,7 +33,7 @@ typedef struct {
 } ss_schedule_t;
 
 typedef struct {
-    char title[24];                     /* "今日课程" / "明日课程" / "12/14 课程" / "暂无课程" */
+    char title[24];                     /* "今日其余课程" / "明日其余课程" / "12/14 其余课程" / "暂无课程" */
     const ss_course_t *items[4];        /* 主区 1 节 + 列表最多 3 节 */
     int count;
     bool is_today;

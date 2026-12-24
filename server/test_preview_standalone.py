@@ -162,22 +162,28 @@ class StandalonePreviewTests(unittest.TestCase):
             weather = {**base, "alert": "某地大风预警", "alert_level": level}
             scene = preview.build_scene(FONTS, SCHEDULE, weather, {}, now)
             fills = [e[5] for e in scene.elems
-                     if e[0] == "fill" and e[2] == 56 and e[4] == 75]
+                     if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
             self.assertEqual(fills, [expect], f"{level} 预警背景色不对")
+            radii = [e[6] for e in scene.elems
+                     if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
+            self.assertEqual(radii, [preview.ALERT_TAG_RADIUS], f"{level} 预警圆角不对")
         # 橙色：六色屏无橙，用红+黄 2×2 抖动混色
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alert": "某地大风预警", "alert_level": "橙色"}, {}, now)
         fills = [e[5] for e in scene.elems
-                 if e[0] == "fill" and e[2] == 56 and e[4] == 75]
+                 if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
         dfills = [(e[5], e[6]) for e in scene.elems
-                  if e[0] == "dfill" and e[2] == 56 and e[4] == 75]
+                  if e[0] == "rdfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
         self.assertEqual(fills, [])
         self.assertEqual(dfills, [(preview.RED, preview.YELLOW)])
+        # 橙色预警改为白字
+        orange_text = next(e for e in scene.elems if e[0] == "text" and "某地大风预警" in e[5])
+        self.assertEqual(orange_text[4], preview.WHITE)
         # 旧数据没有 alert_level 时从标题兜底
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alert": "某地大风黄色预警"}, {}, now)
         fills = [e[5] for e in scene.elems
-                 if e[0] == "fill" and e[2] == 56 and e[4] == 75]
+                 if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
         self.assertEqual(fills, [preview.YELLOW])
 
     def test_multiple_alerts_stacked(self):
@@ -194,10 +200,10 @@ class StandalonePreviewTests(unittest.TestCase):
         # 三个短标签宽度放得下：同一行（y=56）从右往左排列
         row0 = {}
         for e in scene.elems:
-            if e[2] == 56 and e[4] == 75:
-                if e[0] == "fill":
+            if e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1:
+                if e[0] in ("fill", "rfill"):
                     row0[e[1]] = e[5]
-                elif e[0] == "dfill":
+                elif e[0] in ("dfill", "rdfill"):
                     row0[e[1]] = (e[5], e[6])
         self.assertEqual(set(row0.values()),
                          {preview.YELLOW, preview.BLUE, (preview.RED, preview.YELLOW)})
@@ -206,13 +212,19 @@ class StandalonePreviewTests(unittest.TestCase):
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alerts": long_alerts, "alert_count": 3}, {}, now)
         rows = {e[2] for e in scene.elems
-                if e[0] == "dfill" and e[4] == e[2] + 19}
+                if e[0] in ("dfill", "rdfill") and e[4] == e[2] + preview.ALERT_TAG_H - 1}
         self.assertGreaterEqual(len(rows), 2)
         # 超过 4 条时最后一条加 +N
         many = [{"text": f"预警{i}", "level": "黄色"} for i in range(6)]
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alerts": many, "alert_count": 6}, {}, now)
         self.assertTrue(any("+2" in t for t in _texts(scene)))
+        # 放不下的预警另起黑色色块、白字「▲+N」
+        overflow_bg = [e for e in scene.elems if e[0] == "rfill" and e[5] == preview.BLACK]
+        self.assertTrue(overflow_bg)
+        overflow_text = next(e for e in scene.elems
+                             if e[0] == "text" and e[5].startswith("▲+"))
+        self.assertEqual(overflow_text[4], preview.WHITE)
 
     def test_rain_and_alert_coexist(self):
         now = datetime(2026, 9, 14, 8, 30)
@@ -224,11 +236,29 @@ class StandalonePreviewTests(unittest.TestCase):
         self.assertIn("3h后雨停", lines)
         # 预警在第一行（y=56），雨停提示单独占下一行（y=77）
         alert_rows = {e[2] for e in scene.elems
-                      if e[0] == "fill" and e[4] == e[2] + 19 and e[5] == preview.BLUE}
+                      if e[0] == "rfill" and e[4] == e[2] + preview.ALERT_TAG_H - 1 and e[5] == preview.BLUE}
         rain_rows = {e[2] for e in scene.elems
-                     if e[0] == "outline" and e[4] == e[2] + 19}
+                     if e[0] == "routline" and e[4] == e[2] + preview.ALERT_TAG_H - 1}
         self.assertEqual(alert_rows, {56})
-        self.assertEqual(rain_rows, {77})
+        # 雨停与预警同一条流，能放下就和预警同一行
+        self.assertEqual(rain_rows, {56})
+        # 雨停提示也是圆角描边
+        rain = next(e for e in scene.elems if e[0] == "routline")
+        self.assertEqual(rain[7], preview.ALERT_TAG_RADIUS)
+
+    def test_running_status_is_red_pill(self):
+        now = datetime(2026, 9, 14, 8, 30)  # 课程A 正在上
+        scene = preview.build_scene(FONTS, SCHEDULE, WEATHER, {}, now)
+        label = next(e for e in scene.elems if e[0] == "text" and e[5] == "正在上")
+        self.assertEqual(label[4], preview.WHITE, "正在上应为反色白字")
+        pill = next(e for e in scene.elems
+                    if e[0] == "rfill" and e[5] == preview.RED and e[2] == 148)
+        self.assertEqual(pill[1], 18)
+        self.assertEqual(pill[4], 183)
+        self.assertEqual(pill[6], preview.STATUS_PILL_RADIUS)
+        # 文字必须落在红色标签内
+        self.assertGreater(label[1], pill[1])
+        self.assertLess(label[1], pill[3])
 
     def test_rain_hint_formats(self):
         now = datetime(2026, 9, 14, 8, 30)

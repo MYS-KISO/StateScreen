@@ -136,6 +136,16 @@ class Scene:
         """两种墨色 2×2 棋盘抖动混色（如红+黄≈橙）。"""
         self.elems.append(("dfill", x0, y0, x1, y1, color_a, color_b))
 
+    def round_fill(self, x0, y0, x1, y1, color, radius):
+        """圆角矩形填充（radius >= 高度一半时是两端半圆的胶囊）。"""
+        self.elems.append(("rfill", x0, y0, x1, y1, color, radius))
+
+    def round_dither_fill(self, x0, y0, x1, y1, color_a, color_b, radius):
+        self.elems.append(("rdfill", x0, y0, x1, y1, color_a, color_b, radius))
+
+    def round_outline(self, x0, y0, x1, y1, color, thickness, radius):
+        self.elems.append(("routline", x0, y0, x1, y1, color, thickness, radius))
+
     def outline(self, x0, y0, x1, y1, color, thickness=1):
         self.elems.append(("outline", x0, y0, x1, y1, color, thickness))
 
@@ -172,6 +182,36 @@ class Scene:
                     row = y * W
                     for x in range(max(0, x0), min(W - 1, x1) + 1):
                         buf[row + x] = c1 if ((x + y) & 1) == 0 else c2
+            elif kind in ("rfill", "rdfill", "routline"):
+                if kind == "routline":
+                    _, x0, y0, x1, y1, color, t, radius = e
+                elif kind == "rfill":
+                    _, x0, y0, x1, y1, color, radius = e
+                else:
+                    _, x0, y0, x1, y1, c1, c2, radius = e
+                r = max(0, min(int(radius), (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2))
+
+                def _inside(px, py, rx0, ry0, rx1, ry1, rr):
+                    if px < rx0 or px > rx1 or py < ry0 or py > ry1:
+                        return False
+                    if rr <= 0:
+                        return True
+                    cx = min(max(px, rx0 + rr), rx1 - rr)
+                    cy = min(max(py, ry0 + rr), ry1 - rr)
+                    return (px - cx) ** 2 + (py - cy) ** 2 <= rr * rr
+
+                for y in range(max(0, y0), min(H - 1, y1) + 1):
+                    row = y * W
+                    for x in range(max(0, x0), min(W - 1, x1) + 1):
+                        if kind == "routline":
+                            if _inside(x, y, x0, y0, x1, y1, r) and not _inside(
+                                    x, y, x0 + t, y0 + t, x1 - t, y1 - t, max(0, r - t)):
+                                buf[row + x] = color
+                        elif _inside(x, y, x0, y0, x1, y1, r):
+                            if kind == "rfill":
+                                buf[row + x] = color
+                            else:
+                                buf[row + x] = c1 if ((x + y) & 1) == 0 else c2
             elif kind == "outline":
                 _, x0, y0, x1, y1, color, t = e
                 for k in range(t):
@@ -270,7 +310,7 @@ def today_view(schedule, now):
             remaining.append(c)
 
     if remaining:
-        return {"title": "今日课程", "items": remaining[:4], "count": min(len(remaining), 4),
+        return {"title": "今日其余课程", "items": remaining[:4], "count": min(len(remaining), 4),
                 "is_today": True, "is_tomorrow": False, "has_courses": True}
 
     for offset in range(1, 8):
@@ -286,11 +326,11 @@ def today_view(schedule, now):
             day_courses.append(c)
         if day_courses:
             if offset == 1:
-                title = "明日课程"
+                title = "明日其余课程"
                 is_tomorrow = True
             else:
                 _, m, d = civil_from_days(day_days)
-                title = f"{m}/{d} 课程"
+                title = f"{m}/{d} 其余课程"
                 is_tomorrow = False
             return {"title": title, "items": day_courses[:4], "count": min(len(day_courses), 4),
                     "is_today": False, "is_tomorrow": is_tomorrow, "has_courses": True}
@@ -340,6 +380,14 @@ def minutes_to_next_course(schedule, now):
 
 
 SS_MAX_ALERTS = 4
+
+# 圆角标签：状态「正在上」与天气预警/雨停标签（B 方案：小圆角）
+STATUS_PILL_RADIUS = 8
+ALERT_TAG_RADIUS = 4
+ALERT_MAX_ROWS = 3       # 预警区最多 3 行（高度加高后 4 行会挤）
+ALERT_TAG_H = 24         # 每个预警/雨停标签高度（原 20）
+ALERT_ROW_PITCH = 27     # 行距（标签高 24 + 2~3px 空隙）
+ALERT_TEXT_GAP = 30      # 预警区与左侧天气文字/高低温之间保留的空白
 
 # 课程卡片主区排版（与固件 scene.c 保持同步）：C 方案（时间 34 号放大）
 CARD_LAYOUT = {
@@ -403,67 +451,143 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
             if (weather.get("alert") or "").strip():
                 alerts = [{"text": weather["alert"], "level": weather.get("alert_level") or ""}]
         count = max(len(alerts), int(weather.get("alert_count") or 0))
-        # 右侧小标签（预警 + 雨停提示）：横向从右往左排，排满换行；
-        # 预警优先，雨停提示作为蓝色描边标签跟在后面，两者可同时显示。
-        chips = []
-        rows = min(len(alerts), SS_MAX_ALERTS)
-        for i in range(rows):
-            item = alerts[i] or {}
-            kind = (item.get("text") or "").strip()
-            if not kind:
-                break
-            suffix = f" +{count - rows}" if (i == rows - 1 and count > rows) else ""
-            level = _alert_level_text(item.get("level") or "", kind)
-            chips.append(("alert", f"▲ {kind}{suffix}", level))
+        high_low_text = ""
+        if weather.get("high") and weather.get("low"):
+            high_low_text = f"最高 {weather['high']} / 最低 {weather['low']}"
+        high_low_w = fonts[17].width(high_low_text) if high_low_text else 0
+        high_low_y = 102
+
+        def _row_x_min(row):
+            # 行 0/1 与天气大字同高，避开天气大字；行 2 与高低温行同高，避开高低温
+            if row <= 1:
+                x = 20 + weather_text_w + ALERT_TEXT_GAP
+            elif high_low_w:
+                x = 20 + high_low_w + ALERT_TEXT_GAP
+            else:
+                x = 20
+            return min(364, max(20, x))
+
+        def _fit_box(text, row):
+            row_w = max(96, 460 - _row_x_min(row))
+            if fonts[17].width(text) + 30 > row_w:
+                text = fit_text(fonts[17], text, row_w - 30)
+            return text, fonts[17].width(text) + 30
+
+        # 右侧小标签：行内从左往右按顺序排，整行右对齐（右边缘对齐 460）。
+        # 预警尽量多放（最多 ALERT_MAX_ROWS 行），放不下的预警另起黑色色块「▲+N」白字；
+        # 降雨提示排在最后（▲+N 之后），能放下才放。
         rain_text = ""
         if weather.get("rain_stop_in_hours"):
             rain_text = f"{weather['rain_stop_in_hours']}h后雨停"
         elif weather.get("rain_in_hours"):
             rain_text = (f"{weather['rain_in_hours']}h后"
                          f"{weather.get('rain_text') or '小雨'}")
-        if rain_text:
-            chips.append(("rain", rain_text, ""))
 
-        if chips:
-            max_box_w = max(96, min(300, 460 - (20 + weather_text_w + 10)))
-            x_min = 460 - max_box_w
-            row = 0
-            right = 460
-            for kind, text, level in chips:
-                if fonts[17].width(text) + 30 > max_box_w:
-                    text = fit_text(fonts[17], text, max_box_w - 30)
-                box_w = fonts[17].width(text) + 30
-                if right < 460 and right - box_w < x_min:
-                    row += 1
-                    right = 460
-                if kind == "rain" and right != 460:
-                    # 雨停提示单独占一行（排在预警下面）
-                    row += 1
-                    right = 460
-                if row >= 4:
-                    break
-                box_x = right - box_w
-                top = 56 + row * 21
-                if kind == "rain":
-                    s.outline(box_x, top, right, top + 19, BLUE, 2)
-                    fg = BLUE
-                elif "橙" in level:
-                    # 六色屏无橙：红+黄 2×2 抖动混色，黑字
-                    s.dither_fill(box_x, top, right, top + 19, RED, YELLOW)
-                    fg = BLACK
-                elif "黄" in level:
-                    s.fill(box_x, top, right, top + 19, YELLOW)
-                    fg = BLACK
-                elif "蓝" in level:
-                    s.fill(box_x, top, right, top + 19, BLUE)
-                    fg = WHITE
-                else:  # 红色/未知
-                    s.fill(box_x, top, right, top + 19, RED)
-                    fg = WHITE
-                s.text(box_x + box_w // 2, top - 1, 17, fg, 1, text)
-                right = box_x - 6
-        if weather.get("high") and weather.get("low"):
-            s.text(20, 102, 17, BLUE, 0, f"最高 {weather['high']} / 最低 {weather['low']}")
+        def _layout(chips):
+            """从左往右按顺序贪心分行；每项 (text, width, level)。返回 (rows, dropped)。"""
+            rows = []
+            dropped = 0
+            for chip_text, level in chips:
+                row = len(rows) - 1
+                if row >= 0:
+                    avail = 460 - _row_x_min(row)
+                    used = sum(x[1] for x in rows[row]) + 6 * len(rows[row])
+                    t, w = _fit_box(chip_text, row)
+                    if used + w <= avail:
+                        rows[row].append((t, w, level))
+                        continue
+                if len(rows) < ALERT_MAX_ROWS:
+                    t, w = _fit_box(chip_text, len(rows))
+                    rows.append([(t, w, level)])
+                else:
+                    dropped += 1
+            return rows, dropped
+
+        alert_chips = []
+        shown_src = min(len(alerts), SS_MAX_ALERTS)
+        for i in range(shown_src):
+            item = alerts[i] or {}
+            kind = (item.get("text") or "").strip()
+            if not kind:
+                break
+            level = _alert_level_text(item.get("level") or "", kind)
+            alert_chips.append((f"▲ {kind}", level))
+
+        rows, dropped = _layout(alert_chips)
+        placed_alerts = len(alert_chips) - dropped
+        remaining = count - placed_alerts
+        while remaining > 0:
+            trial = alert_chips[:placed_alerts] + [(f"▲+{remaining}", "overflow")]
+            rows_try, dropped = _layout(trial)
+            if dropped == 0:
+                rows = rows_try
+                break
+            if placed_alerts == 0:
+                break
+            # 三行都满了：少显示一条预警腾出位置放 ▲+N 色块
+            placed_alerts -= 1
+            remaining += 1
+
+        if rain_text:
+            base = [(t, lv) for r in rows for (t, _w, lv) in r]
+            rows_try, dropped = _layout(base + [(rain_text, "rain")])
+            if dropped == 0:
+                rows = rows_try
+
+        # 每行右对齐：从左往右放置，整体靠右
+        placements = []
+        for r, items in enumerate(rows):
+            total_w = sum(x[1] for x in items) + 6 * (len(items) - 1)
+            x = 460 - total_w
+            for text, w, level in items:
+                placements.append([r, x, x + w, w, text, level])
+                x += w + 6
+
+        for prow, box_x, right_edge, box_w, text, level in placements:
+            top = 56 + prow * ALERT_ROW_PITCH
+            bottom = top + ALERT_TAG_H - 1
+            rr = ALERT_TAG_RADIUS
+            if level == "rain":
+                if rr > 0:
+                    s.round_outline(box_x, top, right_edge, bottom, BLUE, 2, rr)
+                else:
+                    s.outline(box_x, top, right_edge, bottom, BLUE, 2)
+                fg = BLUE
+            elif level == "overflow":
+                # 放不下的预警：黑色色块白字「▲+N」
+                if rr > 0:
+                    s.round_fill(box_x, top, right_edge, bottom, BLACK, rr)
+                else:
+                    s.fill(box_x, top, right_edge, bottom, BLACK)
+                fg = WHITE
+            elif "橙" in level:
+                # 六色屏无橙：红+黄 2×2 抖动混色，白字
+                if rr > 0:
+                    s.round_dither_fill(box_x, top, right_edge, bottom, RED, YELLOW, rr)
+                else:
+                    s.dither_fill(box_x, top, right_edge, bottom, RED, YELLOW)
+                fg = WHITE
+            elif "黄" in level:
+                if rr > 0:
+                    s.round_fill(box_x, top, right_edge, bottom, YELLOW, rr)
+                else:
+                    s.fill(box_x, top, right_edge, bottom, YELLOW)
+                fg = BLACK
+            elif "蓝" in level:
+                if rr > 0:
+                    s.round_fill(box_x, top, right_edge, bottom, BLUE, rr)
+                else:
+                    s.fill(box_x, top, right_edge, bottom, BLUE)
+                fg = WHITE
+            else:  # 红色/未知
+                if rr > 0:
+                    s.round_fill(box_x, top, right_edge, bottom, RED, rr)
+                else:
+                    s.fill(box_x, top, right_edge, bottom, RED)
+                fg = WHITE
+            s.text(box_x + box_w // 2, top + 1, 17, fg, 1, text)
+        if high_low_text:
+            s.text(20, high_low_y, 17, BLUE, 0, high_low_text)
     else:
         s.text(20, 60, 24, BLACK, 0, "天气未接入")
     s.line(16, 464, 140, 1, BLACK)
@@ -486,7 +610,16 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
             text_color = WHITE
             s.text(28, 152, 24, WHITE, 0, "即将开始")
         elif running:
-            s.text(28, 152, 24, RED, 0, "正在上")
+            # 「正在上」反色圆角标签（红底白字），比原来的红字更醒目
+            label = "正在上"
+            tw = fonts[24].width(label)
+            px0, py0, ph = 18, 148, 36
+            px1 = 28 + tw + 10
+            if STATUS_PILL_RADIUS > 0:
+                s.round_fill(px0, py0, px1, py0 + ph - 1, RED, STATUS_PILL_RADIUS)
+            else:
+                s.fill(px0, py0, px1, py0 + ph - 1, RED)
+            s.text(28, py0 + 3, 24, WHITE, 0, label)
         else:
             if view["is_today"]:
                 headline = "下一节"
@@ -506,9 +639,16 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
             s.text(28, lay["name_y_24"], 24, text_color, 0, fit_text(fonts[24], name, 420))
         s.text(28, lay["span_y"], lay["span_size"], text_color, 0,
                f"{head.get('start', '')} - {head.get('end', '')}")
-        if head.get("room"):
+        room_line = ""
+        if head.get("room") and head.get("teacher"):
+            room_line = f"{head['room']}·{head['teacher']}"
+        elif head.get("room"):
+            room_line = head["room"]
+        elif head.get("teacher"):
+            room_line = head["teacher"]
+        if room_line:
             s.text(28, lay["room_y"], lay["room_size"], text_color, 0,
-                   fit_text(fonts[lay["room_size"]], head["room"], 420))
+                   fit_text(fonts[lay["room_size"]], room_line, 420))
 
         if running:
             s.fill(444, 150, 445, 322, BLACK)
@@ -526,8 +666,12 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
         for course in view["items"][1:4]:
             s.text(20, line_y, 24, BLUE, 0, course.get("start", ""))
             s.text(96, line_y, 24, BLACK, 0, fit_text(fonts[24], course.get("name") or "?", 360))
-            if course.get("room"):
-                s.text(96, line_y + 32, 17, BLACK, 0, fit_text(fonts[17], course["room"], 360))
+            if course.get("room") or course.get("teacher"):
+                if course.get("room") and course.get("teacher"):
+                    room_line = f"{course['room']}·{course['teacher']}"
+                else:
+                    room_line = course.get("room") or course.get("teacher") or ""
+                s.text(96, line_y + 32, 17, BLACK, 0, fit_text(fonts[17], room_line, 360))
             line_y += 66
     elif view["has_courses"] and view["count"] == 1:
         msg = "今天没有更多课了" if view["is_today"] else "只排了这一节"

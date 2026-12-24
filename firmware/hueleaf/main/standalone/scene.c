@@ -46,6 +46,7 @@ typedef struct {
     uint8_t font_size;
     uint8_t thickness;
     uint8_t hashed;      /* 是否参与内容指纹（刷新时间、进度条为 0） */
+    uint8_t radius;      /* 圆角半径（仅圆角元素 >0；其余为 0 表示直角） */
     int16_t x0;
     int16_t y0;
     int16_t x1;
@@ -112,21 +113,9 @@ static void add_fill(int x0, int y0, int x1, int y1, uint8_t color, bool hashed)
     e->color = color;
 }
 
-/* 两种墨色按棋盘格交替，远看混成中间色（六色屏没有橙色，红+黄≈橙） */
-static void add_dither_fill(int x0, int y0, int x1, int y1,
-                            uint8_t color_a, uint8_t color_b, bool hashed)
-{
-    ss_elem_t *e = new_elem(ELEM_DITHER_FILL, hashed);
-    if (e == NULL) {
-        return;
-    }
-    e->x0 = (int16_t)x0;
-    e->y0 = (int16_t)y0;
-    e->x1 = (int16_t)x1;
-    e->y1 = (int16_t)y1;
-    e->color = color_a;
-    e->color2 = color_b;
-}
+/* 两种墨色按棋盘格交替，远看混成中间色（六色屏没有橙色，红+黄≈橙）；
+ * 圆角版本见 add_round_dither_fill。 */
+
 
 static void add_outline(int x0, int y0, int x1, int y1, uint8_t color,
                         int thickness, bool hashed)
@@ -141,6 +130,55 @@ static void add_outline(int x0, int y0, int x1, int y1, uint8_t color,
     e->y1 = (int16_t)y1;
     e->color = color;
     e->thickness = (uint8_t)(thickness > 0 ? thickness : 1);
+}
+
+/* 圆角矩形填充（radius >= 高度一半时是两端半圆的胶囊） */
+static void add_round_fill(int x0, int y0, int x1, int y1, uint8_t color,
+                           int radius, bool hashed)
+{
+    ss_elem_t *e = new_elem(ELEM_FILL, hashed);
+    if (e == NULL) {
+        return;
+    }
+    e->x0 = (int16_t)x0;
+    e->y0 = (int16_t)y0;
+    e->x1 = (int16_t)x1;
+    e->y1 = (int16_t)y1;
+    e->color = color;
+    e->radius = (uint8_t)(radius > 0 ? radius : 0);
+}
+
+static void add_round_dither_fill(int x0, int y0, int x1, int y1,
+                                  uint8_t color_a, uint8_t color_b,
+                                  int radius, bool hashed)
+{
+    ss_elem_t *e = new_elem(ELEM_DITHER_FILL, hashed);
+    if (e == NULL) {
+        return;
+    }
+    e->x0 = (int16_t)x0;
+    e->y0 = (int16_t)y0;
+    e->x1 = (int16_t)x1;
+    e->y1 = (int16_t)y1;
+    e->color = color_a;
+    e->color2 = color_b;
+    e->radius = (uint8_t)(radius > 0 ? radius : 0);
+}
+
+static void add_round_outline(int x0, int y0, int x1, int y1, uint8_t color,
+                              int thickness, int radius, bool hashed)
+{
+    ss_elem_t *e = new_elem(ELEM_OUTLINE, hashed);
+    if (e == NULL) {
+        return;
+    }
+    e->x0 = (int16_t)x0;
+    e->y0 = (int16_t)y0;
+    e->x1 = (int16_t)x1;
+    e->y1 = (int16_t)y1;
+    e->color = color;
+    e->thickness = (uint8_t)(thickness > 0 ? thickness : 1);
+    e->radius = (uint8_t)(radius > 0 ? radius : 0);
 }
 
 static void add_line(int x0, int x1, int y, int thickness, uint8_t color, bool hashed)
@@ -271,6 +309,89 @@ static uint32_t scene_hash(void)
     return h;
 }
 
+/* ===== 天气区右侧小标签（预警 / ▲+N / 降雨提示）布局 =====
+ * 与 tools/preview_standalone.py 同步：行内从左往右按顺序排、整行右对齐；
+ * 最多 3 行（标签高 24、行距 27），放不下的预警合成黑色「▲+N」色块，
+ * 降雨提示排在最后，能放下才放。 */
+#define ALERT_MAX_ROWS 3
+#define ALERT_TAG_H 24
+#define ALERT_ROW_PITCH 27
+#define ALERT_TEXT_GAP 30
+#define ALERT_TAG_RADIUS 4
+#define STATUS_PILL_RADIUS 8
+
+#define CHIP_LEVEL_RAIN 0x10
+#define CHIP_LEVEL_OVERFLOW 0x11
+
+#define CHIP_TEXT_LEN 64
+#define CHIP_PER_ROW 8
+
+typedef struct {
+    char text[CHIP_TEXT_LEN];
+    uint8_t level;
+    int w;
+} chip_t;
+
+typedef struct {
+    chip_t items[CHIP_PER_ROW];
+    int count;
+} chip_row_t;
+
+static int chip_fit_w(const ss_font_t *small, const char *text)
+{
+    return (small ? font_text_width(small, text) : 120) + 30;
+}
+
+/* 尝试把 c 放进第 r 行（行宽不够先截断）；成功返回 true 并写入截断后的项 */
+static bool chip_try_place(chip_row_t *row, int r, const int *x_min,
+                           const chip_t *c, const ss_font_t *small)
+{
+    int avail = 460 - x_min[r];
+    if (avail < 96) {
+        avail = 96;
+    }
+    chip_t f = *c;
+    if (f.w > avail) {
+        char tmp[CHIP_TEXT_LEN];
+        fit_text(17, f.text, avail - 30 > 8 ? avail - 30 : 8, tmp, sizeof(tmp));
+        snprintf(f.text, sizeof(f.text), "%s", tmp);
+        f.w = chip_fit_w(small, f.text);
+    }
+    int used = 0;
+    for (int k = 0; k < row->count; ++k) {
+        used += row->items[k].w + 6;
+    }
+    if (used + f.w > avail || row->count >= CHIP_PER_ROW) {
+        return false;
+    }
+    row->items[row->count++] = f;
+    return true;
+}
+
+/* 按顺序从左往右贪心分行；返回没能放下的 chip 数 */
+static int layout_chips(const chip_t *chips, int n, chip_row_t *rows,
+                        const int *x_min, const ss_font_t *small)
+{
+    int dropped = 0;
+    int used_rows = 0;
+    for (int i = 0; i < ALERT_MAX_ROWS; ++i) {
+        rows[i].count = 0;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (used_rows > 0 &&
+            chip_try_place(&rows[used_rows - 1], used_rows - 1, x_min, &chips[i], small)) {
+            continue;
+        }
+        if (used_rows < ALERT_MAX_ROWS &&
+            chip_try_place(&rows[used_rows], used_rows, x_min, &chips[i], small)) {
+            used_rows++;
+        } else {
+            dropped++;
+        }
+    }
+    return dropped;
+}
+
 static void balance_threshold_row(int y, const char *label, bool has_value,
                                   double value, double warn_below)
 {
@@ -356,110 +477,154 @@ uint32_t scene_build(const ss_schedule_t *schedule,
         int weather_text_w = weather_font ? font_text_width(weather_font, buf) : 200;
         add_text(20, 56, 34, COLOR_BLUE, ALIGN_LEFT, buf, true);
 
-        /* 右侧小标签（预警 + 雨停提示）：横向从右往左排，排满换行；
-         * 预警优先，雨停/降雨提示单独占一行（排在预警下面）。
-         * 每条预警用自己等级的颜色；框内只显示种类（type，如 寒潮/大雾/低温）。 */
+        /* 右侧小标签（预警 / ▲+N / 降雨提示）：行内从左往右按顺序排、整行右对齐；
+         * 最多 3 行（标签高 24、行距 27），放不下的预警合成黑色「▲+N」色块，
+         * 降雨提示排在最后，能放下才放。与 tools/preview_standalone.py 同步。 */
         const ss_font_t *small = font_get(17);
-        int max_box_w = 460 - (20 + weather_text_w + 10);
-        if (max_box_w > 300) {
-            max_box_w = 300;
+        int high_low_w = 0;
+        if (weather->has_high_low) {
+            char hl[64];
+            snprintf(hl, sizeof(hl), "最高 %s / 最低 %s", weather->high, weather->low);
+            high_low_w = small ? font_text_width(small, hl) : 0;
         }
-        if (max_box_w < 96) {
-            max_box_w = 96;
-        }
-        int x_min = 460 - max_box_w;
-        int row = 0;
-        int right = 460;
-
-        if (weather->alert_count > 0 && weather->alerts[0][0]) {
-            int rows = weather->alert_count > SS_MAX_ALERTS ? SS_MAX_ALERTS
-                                                              : (int)weather->alert_count;
-            for (int i = 0; i < rows; ++i) {
-                if (weather->alerts[i][0] == '\0') {
-                    break;
-                }
-                int text_max_w = max_box_w - 30;
-                char suffix[16] = "";
-                if (i == rows - 1 && weather->alert_count > rows) {
-                    snprintf(suffix, sizeof(suffix), " +%u",
-                             (unsigned)(weather->alert_count - rows));
-                }
-                snprintf(buf, sizeof(buf), "▲ %s", weather->alerts[i]);
-                int text_w = small ? font_text_width(small, buf) : 120;
-                int suffix_w = small ? font_text_width(small, suffix) : 0;
-                if (text_w + suffix_w > text_max_w) {
-                    fit_text(17, buf, text_max_w - suffix_w, buf, sizeof(buf));
-                }
-                if (suffix[0]) {
-                    size_t used = strlen(buf);
-                    size_t add = strlen(suffix);
-                    if (used + add + 1 < sizeof(buf)) {
-                        memcpy(buf + used, suffix, add + 1);
-                    }
-                }
-                text_w = small ? font_text_width(small, buf) : 120;
-                int box_w = text_w + 30;
-                if (box_w > max_box_w) {
-                    box_w = max_box_w;
-                }
-                if (right < 460 && right - box_w < x_min) {
-                    row++;
-                    right = 460;
-                }
-                if (row >= 4) {
-                    break;
-                }
-                int box_x = right - box_w;
-                int top = 56 + row * 21;
-                uint8_t lv = weather->alert_levels[i];
-                uint8_t bg = COLOR_RED, fg = COLOR_WHITE;
-                bool orange = false;
-                if (lv == 2) {
-                    bg = COLOR_YELLOW;
-                    fg = COLOR_BLACK;
-                } else if (lv == 1) {
-                    bg = COLOR_BLUE;
-                    fg = COLOR_WHITE;
-                } else if (lv == 3) {
-                    orange = true; /* 红+黄抖动 ≈ 橙，配黑字 */
-                    fg = COLOR_BLACK;
-                }
-                if (orange) {
-                    add_dither_fill(box_x, top, right, top + 19, COLOR_RED, COLOR_YELLOW, true);
-                } else {
-                    add_fill(box_x, top, right, top + 19, bg, true);
-                }
-                add_text(box_x + box_w / 2, top - 1, 17, fg, ALIGN_CENTER, buf, true);
-                right = box_x - 6;
+        int x_min[ALERT_MAX_ROWS];
+        for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
+            int xm;
+            if (r <= 1) {
+                xm = 20 + weather_text_w + ALERT_TEXT_GAP;
+            } else if (high_low_w) {
+                xm = 20 + high_low_w + ALERT_TEXT_GAP;
+            } else {
+                xm = 20;
             }
+            if (xm < 20) {
+                xm = 20;
+            }
+            if (xm > 364) {
+                xm = 364;
+            }
+            x_min[r] = xm;
+        }
+
+        chip_t alert_chips[SS_MAX_ALERTS];
+        int n_alert = 0;
+        int src_rows = weather->alert_count > SS_MAX_ALERTS ? SS_MAX_ALERTS
+                                                           : (int)weather->alert_count;
+        for (int i = 0; i < src_rows; ++i) {
+            if (weather->alerts[i][0] == '\0') {
+                break;
+            }
+            chip_t c;
+            memset(&c, 0, sizeof(c));
+            snprintf(c.text, sizeof(c.text), "▲ %s", weather->alerts[i]);
+            c.level = weather->alert_levels[i];
+            c.w = chip_fit_w(small, c.text);
+            alert_chips[n_alert++] = c;
+        }
+
+        chip_row_t rows[ALERT_MAX_ROWS];
+        int dropped = layout_chips(alert_chips, n_alert, rows, x_min, small);
+        int placed_alerts = n_alert - dropped;
+        int remaining = (int)weather->alert_count - placed_alerts;
+        if (remaining < 0) {
+            remaining = 0;
+        }
+        while (remaining > 0) {
+            chip_t trial[SS_MAX_ALERTS + 1];
+            int tn = 0;
+            for (int i = 0; i < placed_alerts; ++i) {
+                trial[tn++] = alert_chips[i];
+            }
+            chip_t ov;
+            memset(&ov, 0, sizeof(ov));
+            snprintf(ov.text, sizeof(ov.text), "▲+%d", remaining);
+            ov.level = CHIP_LEVEL_OVERFLOW;
+            ov.w = chip_fit_w(small, ov.text);
+            trial[tn++] = ov;
+            chip_row_t rows_try[ALERT_MAX_ROWS];
+            int d = layout_chips(trial, tn, rows_try, x_min, small);
+            if (d == 0) {
+                memcpy(rows, rows_try, sizeof(rows));
+                break;
+            }
+            if (placed_alerts == 0) {
+                break;
+            }
+            /* 三行都满了：少显示一条预警腾出位置放 ▲+N 色块 */
+            placed_alerts--;
+            remaining++;
         }
 
         if (weather->rain_stop_in_hours > 0 || weather->rain_in_hours > 0) {
+            chip_t trial[SS_MAX_ALERTS + 3];
+            int tn = 0;
+            for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
+                for (int k = 0; k < rows[r].count; ++k) {
+                    trial[tn++] = rows[r].items[k];
+                }
+            }
+            chip_t rc;
+            memset(&rc, 0, sizeof(rc));
             if (weather->rain_stop_in_hours > 0) {
-                snprintf(buf, sizeof(buf), "%dh后雨停", weather->rain_stop_in_hours);
+                snprintf(rc.text, sizeof(rc.text), "%dh后雨停", weather->rain_stop_in_hours);
             } else {
-                snprintf(buf, sizeof(buf), "%dh后%s", weather->rain_in_hours,
+                snprintf(rc.text, sizeof(rc.text), "%dh后%s", weather->rain_in_hours,
                          weather->rain_text[0] ? weather->rain_text : "小雨");
             }
-            if (row > 0 || right != 460) {
-                /* 雨停提示单独占一行，排在预警下面 */
-                row++;
-                right = 460;
+            rc.level = CHIP_LEVEL_RAIN;
+            rc.w = chip_fit_w(small, rc.text);
+            trial[tn++] = rc;
+            chip_row_t rows_try[ALERT_MAX_ROWS];
+            if (layout_chips(trial, tn, rows_try, x_min, small) == 0) {
+                memcpy(rows, rows_try, sizeof(rows));
             }
-            if (row < 4) {
-                int text_w = small ? font_text_width(small, buf) : 120;
-                if (text_w + 30 > max_box_w) {
-                    fit_text(17, buf, max_box_w - 30, buf, sizeof(buf));
-                    text_w = small ? font_text_width(small, buf) : 120;
+        }
+
+        for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
+            if (rows[r].count == 0) {
+                continue;
+            }
+            int total_w = 0;
+            for (int k = 0; k < rows[r].count; ++k) {
+                total_w += rows[r].items[k].w + 6;
+            }
+            total_w -= 6;
+            int x = 460 - total_w;
+            int top = 56 + r * ALERT_ROW_PITCH;
+            int bottom = top + ALERT_TAG_H - 1;
+            for (int k = 0; k < rows[r].count; ++k) {
+                const chip_t *c = &rows[r].items[k];
+                int box_x = x;
+                int box_x1 = x + c->w;
+                uint8_t fg = COLOR_WHITE;
+                if (c->level == CHIP_LEVEL_RAIN) {
+                    add_round_outline(box_x, top, box_x1, bottom, COLOR_BLUE, 2,
+                                      ALERT_TAG_RADIUS, true);
+                    fg = COLOR_BLUE;
+                } else if (c->level == CHIP_LEVEL_OVERFLOW) {
+                    add_round_fill(box_x, top, box_x1, bottom, COLOR_BLACK,
+                                   ALERT_TAG_RADIUS, true);
+                    fg = COLOR_WHITE;
+                } else if (c->level == 3) {
+                    /* 六色屏无橙：红+黄 2×2 抖动混色，白字 */
+                    add_round_dither_fill(box_x, top, box_x1, bottom, COLOR_RED,
+                                          COLOR_YELLOW, ALERT_TAG_RADIUS, true);
+                    fg = COLOR_WHITE;
+                } else if (c->level == 2) {
+                    add_round_fill(box_x, top, box_x1, bottom, COLOR_YELLOW,
+                                   ALERT_TAG_RADIUS, true);
+                    fg = COLOR_BLACK;
+                } else if (c->level == 1) {
+                    add_round_fill(box_x, top, box_x1, bottom, COLOR_BLUE,
+                                   ALERT_TAG_RADIUS, true);
+                    fg = COLOR_WHITE;
+                } else {
+                    add_round_fill(box_x, top, box_x1, bottom, COLOR_RED,
+                                   ALERT_TAG_RADIUS, true);
+                    fg = COLOR_WHITE;
                 }
-                int box_w = text_w + 30;
-                if (box_w > max_box_w) {
-                    box_w = max_box_w;
-                }
-                int box_x = right - box_w;
-                int top = 56 + row * 21;
-                add_outline(box_x, top, right, top + 19, COLOR_BLUE, 2, true);
-                add_text(box_x + box_w / 2, top - 1, 17, COLOR_BLUE, ALIGN_CENTER, buf, true);
+                add_text(box_x + c->w / 2, top + 1, 17, fg, ALIGN_CENTER, c->text, true);
+                x += c->w + 6;
             }
         }
 
@@ -494,7 +659,12 @@ uint32_t scene_build(const ss_schedule_t *schedule,
             text_color = COLOR_WHITE;
             add_text(28, 152, 24, COLOR_WHITE, ALIGN_LEFT, "即将开始", true);
         } else if (running) {
-            add_text(28, 152, 24, COLOR_RED, ALIGN_LEFT, "正在上", true);
+            /* 「正在上」反色圆角标签（红底白字），与「即将开始」反色风格呼应 */
+            const ss_font_t *f24 = font_get(24);
+            int tw = f24 ? font_text_width(f24, "正在上") : 72;
+            add_round_fill(18, 148, 28 + tw + 10, 148 + 36 - 1,
+                           COLOR_RED, STATUS_PILL_RADIUS, true);
+            add_text(28, 151, 24, COLOR_WHITE, ALIGN_LEFT, "正在上", true);
         } else {
             const char *headline = "下一节";
             if (view.is_today) {
@@ -522,8 +692,17 @@ uint32_t scene_build(const ss_schedule_t *schedule,
         snprintf(buf, sizeof(buf), "%s - %s", head->start, head->end);
         add_text(28, 234, 34, text_color, ALIGN_LEFT, buf, true);
 
-        if (head->room[0]) {
-            fit_text(24, head->room, 420, buf, sizeof(buf));
+        if (head->room[0] || head->teacher[0]) {
+            /* 教室后面带上老师：教室·老师（六色屏字库无「•」，用间隔号「·」） */
+            char raw[160];
+            if (head->room[0] && head->teacher[0]) {
+                snprintf(raw, sizeof(raw), "%s·%s", head->room, head->teacher);
+            } else if (head->room[0]) {
+                snprintf(raw, sizeof(raw), "%s", head->room);
+            } else {
+                snprintf(raw, sizeof(raw), "%s", head->teacher);
+            }
+            fit_text(24, raw, 420, buf, sizeof(buf));
             add_text(28, 280, 24, text_color, ALIGN_LEFT, buf, true);
         }
 
@@ -556,8 +735,16 @@ uint32_t scene_build(const ss_schedule_t *schedule,
             add_text(20, line_y, 24, COLOR_BLUE, ALIGN_LEFT, c->start, true);
             fit_text(24, c->name, 360, buf, sizeof(buf));
             add_text(96, line_y, 24, COLOR_BLACK, ALIGN_LEFT, buf, true);
-            if (c->room[0]) {
-                fit_text(17, c->room, 360, buf, sizeof(buf));
+            if (c->room[0] || c->teacher[0]) {
+                char raw[160];
+                if (c->room[0] && c->teacher[0]) {
+                    snprintf(raw, sizeof(raw), "%s·%s", c->room, c->teacher);
+                } else if (c->room[0]) {
+                    snprintf(raw, sizeof(raw), "%s", c->room);
+                } else {
+                    snprintf(raw, sizeof(raw), "%s", c->teacher);
+                }
+                fit_text(17, raw, 360, buf, sizeof(buf));
                 add_text(96, line_y + 32, 17, COLOR_BLACK, ALIGN_LEFT, buf, true);
             }
             line_y += 66;
@@ -707,6 +894,37 @@ static void draw_text_column(const ss_elem_t *e, int x)
     }
 }
 
+/* 点 (x,y) 是否在圆角矩形内：与 tools/preview_standalone.py 的 _inside 算法一致 */
+static bool in_round_rect(int x, int y, int x0, int y0, int x1, int y1, int r)
+{
+    if (x < x0 || x > x1 || y < y0 || y > y1) {
+        return false;
+    }
+    if (r <= 0) {
+        return true;
+    }
+    int cx = x < x0 + r ? x0 + r : (x > x1 - r ? x1 - r : x);
+    int cy = y < y0 + r ? y0 + r : (y > y1 - r ? y1 - r : y);
+    int dx = x - cx;
+    int dy = y - cy;
+    return dx * dx + dy * dy <= r * r;
+}
+
+/* 有效圆角半径：不超过矩形短边一半 */
+static int elem_radius(const ss_elem_t *e)
+{
+    int r = e->radius;
+    int hw = (e->x1 - e->x0 + 1) / 2;
+    int hh = (e->y1 - e->y0 + 1) / 2;
+    if (r > hw) {
+        r = hw;
+    }
+    if (r > hh) {
+        r = hh;
+    }
+    return r < 0 ? 0 : r;
+}
+
 static void render_column(int x)
 {
     for (int y = 0; y < FRAME_H; ++y) {
@@ -720,8 +938,17 @@ static void render_column(int x)
             if (x >= e->x0 && x <= e->x1) {
                 int y0 = e->y0 < 0 ? 0 : e->y0;
                 int y1 = e->y1 > FRAME_H - 1 ? FRAME_H - 1 : e->y1;
-                for (int y = y0; y <= y1; ++y) {
-                    s_pixels[y] = e->color;
+                if (e->radius > 0) {
+                    int r = elem_radius(e);
+                    for (int y = y0; y <= y1; ++y) {
+                        if (in_round_rect(x, y, e->x0, e->y0, e->x1, e->y1, r)) {
+                            s_pixels[y] = e->color;
+                        }
+                    }
+                } else {
+                    for (int y = y0; y <= y1; ++y) {
+                        s_pixels[y] = e->color;
+                    }
                 }
             }
             break;
@@ -729,8 +956,17 @@ static void render_column(int x)
             if (x >= e->x0 && x <= e->x1) {
                 int y0 = e->y0 < 0 ? 0 : e->y0;
                 int y1 = e->y1 > FRAME_H - 1 ? FRAME_H - 1 : e->y1;
-                for (int y = y0; y <= y1; ++y) {
-                    s_pixels[y] = (((x + y) & 1) == 0) ? e->color : e->color2;
+                if (e->radius > 0) {
+                    int r = elem_radius(e);
+                    for (int y = y0; y <= y1; ++y) {
+                        if (in_round_rect(x, y, e->x0, e->y0, e->x1, e->y1, r)) {
+                            s_pixels[y] = (((x + y) & 1) == 0) ? e->color : e->color2;
+                        }
+                    }
+                } else {
+                    for (int y = y0; y <= y1; ++y) {
+                        s_pixels[y] = (((x + y) & 1) == 0) ? e->color : e->color2;
+                    }
                 }
             }
             break;
@@ -739,19 +975,34 @@ static void render_column(int x)
                 int t = e->thickness > 0 ? e->thickness : 1;
                 int y0 = e->y0 < 0 ? 0 : e->y0;
                 int y1 = e->y1 > FRAME_H - 1 ? FRAME_H - 1 : e->y1;
-                for (int k = 0; k < t; ++k) {
-                    int top = e->y0 + k;
-                    int bottom = e->y1 - k;
-                    if (top >= 0 && top < FRAME_H) {
-                        s_pixels[top] = e->color;
+                if (e->radius > 0) {
+                    int r = elem_radius(e);
+                    int ir = r - t;
+                    if (ir < 0) {
+                        ir = 0;
                     }
-                    if (bottom >= 0 && bottom < FRAME_H) {
-                        s_pixels[bottom] = e->color;
-                    }
-                }
-                if (x < e->x0 + t || x > e->x1 - t) {
                     for (int y = y0; y <= y1; ++y) {
-                        s_pixels[y] = e->color;
+                        if (in_round_rect(x, y, e->x0, e->y0, e->x1, e->y1, r) &&
+                            !in_round_rect(x, y, e->x0 + t, e->y0 + t,
+                                           e->x1 - t, e->y1 - t, ir)) {
+                            s_pixels[y] = e->color;
+                        }
+                    }
+                } else {
+                    for (int k = 0; k < t; ++k) {
+                        int top = e->y0 + k;
+                        int bottom = e->y1 - k;
+                        if (top >= 0 && top < FRAME_H) {
+                            s_pixels[top] = e->color;
+                        }
+                        if (bottom >= 0 && bottom < FRAME_H) {
+                            s_pixels[bottom] = e->color;
+                        }
+                    }
+                    if (x < e->x0 + t || x > e->x1 - t) {
+                        for (int y = y0; y <= y1; ++y) {
+                            s_pixels[y] = e->color;
+                        }
                     }
                 }
             }
