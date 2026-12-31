@@ -213,7 +213,6 @@ static void state_task(void *arg)
 
         time_t now = time(NULL);
 
-
         /* 外部接口（POST /api/balance）写入的新余额：取走并立即参与渲染 */
         ss_balance_t pushed;
         if (data_take_balance(&pushed)) {
@@ -252,6 +251,9 @@ static void state_task(void *arg)
         } else {
             was_online = false;
         }
+
+        /* 抓取可能跨过上下课或夜间时段边界。 */
+        now = time(NULL);
 
         /* 网络 IP 与电池电量（显示在画面上） */
         char ip[16] = "";

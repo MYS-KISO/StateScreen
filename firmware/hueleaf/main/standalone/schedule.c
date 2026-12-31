@@ -126,8 +126,43 @@ static void sort_courses(ss_schedule_t *schedule)
     }
 }
 
-/* 解析课表 JSON 文本（要求以 NUL 结尾的缓冲；内部复制一份） */
-static bool parse_schedule(ss_schedule_t *schedule, const char *json, size_t len)
+static int upload_minutes(const cJSON *value)
+{
+    if (!cJSON_IsString(value)) return -1;
+    const char *s = value->valuestring;
+    size_t n = strlen(s);
+    if ((n != 4 && n != 5) || s[n - 3] != ':') return -1;
+    for (size_t i = 0; i < n; ++i) {
+        if (i != n - 3 && (s[i] < '0' || s[i] > '9')) return -1;
+    }
+    int minutes = schedule_minutes(s);
+    return s[n - 2] <= '5' && minutes < 1440 ? minutes : -1;
+}
+
+static const char *course_error(const cJSON *item)
+{
+    const cJSON *day = cJSON_GetObjectItemCaseSensitive(item, "day");
+    if (!cJSON_IsNumber(day) || day->valuedouble != day->valueint ||
+        day->valueint < 1 || day->valueint > 7) return "星期应为 1 到 7 的整数";
+    int start = upload_minutes(cJSON_GetObjectItemCaseSensitive(item, "start"));
+    int end = upload_minutes(cJSON_GetObjectItemCaseSensitive(item, "end"));
+    if (start < 0 || end < 0) return "请填写有效时间，如 08:20";
+    if (end <= start) return "结束时间应晚于开始时间";
+    const cJSON *weeks = cJSON_GetObjectItemCaseSensitive(item, "weeks");
+    if (!weeks) return NULL;
+    if (!cJSON_IsArray(weeks)) return "weeks 应为数组";
+    if (cJSON_GetArraySize(weeks) > SS_MAX_WEEKS) return "周次数量超限";
+    const cJSON *w = NULL;
+    cJSON_ArrayForEach(w, weeks) {
+        if (!cJSON_IsNumber(w) || w->valuedouble != w->valueint ||
+            w->valueint < 1 || w->valueint > 255) return "周次应为 1 到 255 的整数";
+    }
+    return NULL;
+}
+
+/* 仅新上传时严格校验，旧版已保存的课表仍可读取。 */
+static bool parse_schedule(ss_schedule_t *schedule, const char *json, size_t len,
+                           char *error, size_t error_cap)
 {
     if (schedule == NULL || json == NULL || len == 0 || len > 64 * 1024) {
         return false;
@@ -141,7 +176,7 @@ static bool parse_schedule(ss_schedule_t *schedule, const char *json, size_t len
     memcpy(copy, json, len);
     copy[len] = '\0';
 
-    cJSON *root = cJSON_Parse(copy);
+    cJSON *root = cJSON_ParseWithOpts(copy, NULL, error != NULL);
     free(copy);
     if (root == NULL) {
         return false;
@@ -165,7 +200,20 @@ static bool parse_schedule(ss_schedule_t *schedule, const char *json, size_t len
     const cJSON *item = NULL;
     cJSON_ArrayForEach(item, courses) {
         if (schedule->course_count >= SS_MAX_COURSES) {
+            if (error) {
+                snprintf(error, error_cap, "课表最多支持 %d 条课程", SS_MAX_COURSES);
+                cJSON_Delete(root);
+                return false;
+            }
             break;
+        }
+        if (error) {
+            const char *reason = course_error(item);
+            if (reason) {
+                snprintf(error, error_cap, "第 %d 条课程：%s", schedule->course_count + 1, reason);
+                cJSON_Delete(root);
+                return false;
+            }
         }
         const cJSON *day = cJSON_GetObjectItemCaseSensitive(item, "day");
         const cJSON *start = cJSON_GetObjectItemCaseSensitive(item, "start");
@@ -225,7 +273,7 @@ esp_err_t schedule_load_embedded(ss_schedule_t *schedule)
         return ESP_ERR_INVALID_ARG;
     }
     size_t len = (size_t)(schedule_default_json_end - schedule_default_json_start);
-    if (!parse_schedule(schedule, (const char *)schedule_default_json_start, len)) {
+    if (!parse_schedule(schedule, (const char *)schedule_default_json_start, len, NULL, 0)) {
         ESP_LOGE(TAG, "默认课表解析失败");
         return ESP_ERR_INVALID_RESPONSE;
     }
@@ -241,7 +289,7 @@ esp_err_t schedule_load(ss_schedule_t *schedule)
     char *json = NULL;
     size_t len = 0;
     if (store_load_schedule_json(&json, &len)) {
-        bool ok = parse_schedule(schedule, json, len);
+        bool ok = parse_schedule(schedule, json, len, NULL, 0);
         free(json);
         if (ok) {
             ESP_LOGI(TAG, "课表已从 NVS 加载: %d 门课", schedule->course_count);
@@ -360,7 +408,9 @@ esp_err_t schedule_save_uploaded(const char *json, size_t len,
     if (tmp == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    bool ok = parse_schedule(tmp, json, len);
+    char fallback[1];
+    bool ok = parse_schedule(tmp, json, len, missing ? missing : fallback,
+                             missing ? missing_cap : sizeof(fallback));
     if (ok && missing != NULL && missing_cap > 0) {
         size_t used = 0;
         for (int i = 0; i < tmp->course_count; ++i) {

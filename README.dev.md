@@ -179,7 +179,7 @@ if (store_save_balance(&bal)) {
 | `time_synced` / `time_synced_at` | 是否 SNTP 校时成功 / 时间 |
 | `weather_ok` / `weather_at` / `weather_try_at` | 最近天气抓取是否成功 / 成功时间 / 尝试时间 |
 | `balance_has_data` / `balance_ok` / `balance_at` / `balance_try_at` | 余额是否有数据 / 最近是否成功 / 成功时间 / 尝试时间 |
-| `balance_error` / `token_bad` | 余额最近失败原因（`network` / `token` / `sid` / `tgc`，正常为空） / 令牌是否被判定已过期 |
+| `balance_error` / `token_bad` / `sid_bad` / `tgc_bad` | 余额最近失败原因（`network` / `token` / `sid` / `tgc`，正常为空） / 令牌、旧接口会话凭据、CAS 免密续期凭据是否被判定过期（新接口成功时 `balance_error` 为空，但后两个仍如实上报） |
 | `flush_ok` / `flush_at` / `flush_count` | 刷屏是否成功 / 最近成功时间 / 次数 |
 | `hash` | 最近一次刷屏的内容指纹（8 位十六进制） |
 | `standby_active` / `standby_present` | 当前是否待机 / 是否上传过待机图 |
@@ -201,7 +201,7 @@ if (store_save_balance(&bal)) {
 - 文本只能用 `font.bin` 里已有的字，缺字用 `?`
 - **内容指纹** = 参与显示的元素与文字做 FNV-1a；顶栏「刷新 HH:MM」和上课进度条不参与，所以时间流逝不会每分钟触发全刷
 - 电量是 15 分钟快照（按电源键时顺带更新），避免 1% 变化引发频繁全刷
-- 颜色语义：红=需注意（正在上课/余额低/预警），蓝=信息，绿=正常，黄=预警底色；橙色预警用红+黄 2×2 抖动近似
+- 颜色语义：红=需注意（正在上课/余额低/预警），蓝=信息，绿=正常，黄=预警底色；橙色预警用红+黄 4×4 Bayer 有序抖动（62.5% 红）+ 黑字 + 1px 白描边近似
 
 改布局/加元素时：
 

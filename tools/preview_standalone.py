@@ -133,7 +133,7 @@ class Scene:
         self.elems.append(("fill", x0, y0, x1, y1, color))
 
     def dither_fill(self, x0, y0, x1, y1, color_a, color_b):
-        """两种墨色 2×2 棋盘抖动混色（如红+黄≈橙）。"""
+        """两种墨色 4×4 Bayer 有序抖动混色（如红+黄≈橙）。"""
         self.elems.append(("dfill", x0, y0, x1, y1, color_a, color_b))
 
     def round_fill(self, x0, y0, x1, y1, color, radius):
@@ -141,6 +141,7 @@ class Scene:
         self.elems.append(("rfill", x0, y0, x1, y1, color, radius))
 
     def round_dither_fill(self, x0, y0, x1, y1, color_a, color_b, radius):
+        """圆角 4×4 Bayer 有序抖动混色底纹（红+黄≈橙，与固件一致）。"""
         self.elems.append(("rdfill", x0, y0, x1, y1, color_a, color_b, radius))
 
     def round_outline(self, x0, y0, x1, y1, color, thickness, radius):
@@ -152,7 +153,7 @@ class Scene:
     def line(self, x0, x1, y, thickness, color):
         self.elems.append(("line", x0, x1, y, thickness, color))
 
-    def text(self, x, y, size, color, align, text):
+    def text(self, x, y, size, color, align, text, halo=None):
         font = self.fonts.get(size)
         if font is None or not text:
             return
@@ -160,6 +161,9 @@ class Scene:
             x -= font.width(text) // 2
         elif align == 2:
             x -= font.width(text)
+        if halo is not None:
+            # 文字外描边（1px，四邻域），先画描边再画正文
+            self.elems.append(("halo", x, y, size, halo, text))
         self.elems.append(("text", x, y, size, color, text))
 
     def render(self) -> Image.Image:
@@ -181,7 +185,7 @@ class Scene:
                 for y in range(max(0, y0), min(H - 1, y1) + 1):
                     row = y * W
                     for x in range(max(0, x0), min(W - 1, x1) + 1):
-                        buf[row + x] = c1 if ((x + y) & 1) == 0 else c2
+                        buf[row + x] = c1 if orange_mask_red(x, y, x0, y0) else c2
             elif kind in ("rfill", "rdfill", "routline"):
                 if kind == "routline":
                     _, x0, y0, x1, y1, color, t, radius = e
@@ -211,7 +215,7 @@ class Scene:
                             if kind == "rfill":
                                 buf[row + x] = color
                             else:
-                                buf[row + x] = c1 if ((x + y) & 1) == 0 else c2
+                                buf[row + x] = c1 if orange_mask_red(x, y, x0, y0) else c2
             elif kind == "outline":
                 _, x0, y0, x1, y1, color, t = e
                 for k in range(t):
@@ -230,6 +234,31 @@ class Scene:
                     if 0 <= yy < H:
                         for x in range(max(0, x0), min(W - 1, x1) + 1):
                             buf[yy * W + x] = color
+            elif kind == "halo":
+                _, x, y, size, color, text = e
+                font = self.fonts[size]
+                pen = x
+                for ch in text:
+                    idx = font.glyph_index(ch)
+                    adv = font.advance(ch)
+                    if idx >= 0:
+                        for gy in range(font.cell_h):
+                            py = y + gy
+                            if py < 0 or py >= H:
+                                continue
+                            row = py * W
+                            for gx in range(font.cell_w):
+                                if font.pixel(idx, gx, gy):
+                                    continue
+                                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                                    nx, ny = gx + dx, gy + dy
+                                    if (0 <= nx < font.cell_w and 0 <= ny < font.cell_h
+                                            and font.pixel(idx, nx, ny)):
+                                        px = pen + gx
+                                        if 0 <= px < W:
+                                            buf[row + px] = color
+                                        break
+                    pen += adv
             elif kind == "text":
                 _, x, y, size, color, text = e
                 self.fonts[size].draw(buf, x, y, text, color)
@@ -384,6 +413,13 @@ SS_MAX_ALERTS = 4
 # 圆角标签：状态「正在上」与天气预警/雨停标签（B 方案：小圆角）
 STATUS_PILL_RADIUS = 8
 ALERT_TAG_RADIUS = 4
+# 橙色预警 = 红+黄 4×4 Bayer 有序抖动：bayer>=6 取红（10/16=62.5% 红），与固件 scene.c 同步
+DITHER_BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+ORANGE_RED_THRESHOLD = 6
+
+
+def orange_mask_red(x: int, y: int, x0: int, y0: int) -> bool:
+    return DITHER_BAYER[y & 3][x & 3] >= ORANGE_RED_THRESHOLD
 ALERT_MAX_ROWS = 3       # 预警区最多 3 行（高度加高后 4 行会挤）
 ALERT_TAG_H = 24         # 每个预警/雨停标签高度（原 20）
 ALERT_ROW_PITCH = 27     # 行距（标签高 24 + 2~3px 空隙）
@@ -561,12 +597,12 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
                     s.fill(box_x, top, right_edge, bottom, BLACK)
                 fg = WHITE
             elif "橙" in level:
-                # 六色屏无橙：红+黄 2×2 抖动混色，白字
+                # 六色屏无橙：红+黄 4×4 Bayer 有序抖动（62.5% 红），黑字 + 1px 白描边
                 if rr > 0:
                     s.round_dither_fill(box_x, top, right_edge, bottom, RED, YELLOW, rr)
                 else:
                     s.dither_fill(box_x, top, right_edge, bottom, RED, YELLOW)
-                fg = WHITE
+                fg = BLACK
             elif "黄" in level:
                 if rr > 0:
                     s.round_fill(box_x, top, right_edge, bottom, YELLOW, rr)
@@ -585,7 +621,8 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
                 else:
                     s.fill(box_x, top, right_edge, bottom, RED)
                 fg = WHITE
-            s.text(box_x + box_w // 2, top + 1, 17, fg, 1, text)
+            halo = WHITE if "橙" in level else None
+            s.text(box_x + box_w // 2, top + 1, 17, fg, 1, text, halo=halo)
         if high_low_text:
             s.text(20, high_low_y, 17, BLUE, 0, high_low_text)
     else:

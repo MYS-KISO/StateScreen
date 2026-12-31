@@ -167,7 +167,7 @@ class StandalonePreviewTests(unittest.TestCase):
             radii = [e[6] for e in scene.elems
                      if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
             self.assertEqual(radii, [preview.ALERT_TAG_RADIUS], f"{level} 预警圆角不对")
-        # 橙色：六色屏无橙，用红+黄 2×2 抖动混色
+        # 橙色：六色屏无橙，用红+黄 4×4 Bayer 有序抖动混色
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alert": "某地大风预警", "alert_level": "橙色"}, {}, now)
         fills = [e[5] for e in scene.elems
@@ -176,9 +176,15 @@ class StandalonePreviewTests(unittest.TestCase):
                   if e[0] == "rdfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
         self.assertEqual(fills, [])
         self.assertEqual(dfills, [(preview.RED, preview.YELLOW)])
-        # 橙色预警改为白字
+        # 橙色预警为黑字 + 1px 白色描边（保证在抖动底纹上可读）
         orange_text = next(e for e in scene.elems if e[0] == "text" and "某地大风预警" in e[5])
-        self.assertEqual(orange_text[4], preview.WHITE)
+        self.assertEqual(orange_text[4], preview.BLACK)
+        halo = next(e for e in scene.elems if e[0] == "halo" and "某地大风预警" in e[5])
+        self.assertEqual(halo[4], preview.WHITE)
+        # 其他颜色预警没有描边
+        yellow_scene = preview.build_scene(FONTS, SCHEDULE,
+                                           {**base, "alert": "某地大风预警", "alert_level": "黄色"}, {}, now)
+        self.assertFalse(any(e[0] == "halo" for e in yellow_scene.elems))
         # 旧数据没有 alert_level 时从标题兜底
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alert": "某地大风黄色预警"}, {}, now)

@@ -14,12 +14,12 @@
 
 static const char *TAG = "weather";
 
-static const char *WEATHER_TEXT[39] = {
+/* 小米/气象局天气代码 0..31（32 以上另有扩展代码，见 weather_code_text） */
+static const char *WEATHER_TEXT[32] = {
     "晴", "多云", "阴", "阵雨", "雷阵雨", "雷阵雨伴冰雹", "雨夹雪", "小雨", "中雨", "大雨",
     "暴雨", "大暴雨", "特大暴雨", "阵雪", "小雪", "中雪", "大雪", "暴雪", "雾", "冻雨",
     "沙尘暴", "小到中雨", "中到大雨", "大到暴雨", "暴雨到大暴雨", "大暴雨到特大暴雨",
-    "小到中雪", "中到大雪", "大到暴雪", "浮尘", "扬沙", "强沙尘暴", "浓雾", "强浓雾",
-    "中度霾", "重度霾", "严重霾", "大雾", "特强浓雾",
+    "小到中雪", "中到大雪", "大到暴雪", "浮尘", "扬沙", "强沙尘暴",
 };
 
 static bool is_rain_code(int code)
@@ -49,10 +49,40 @@ static bool is_rain_code(int code)
 
 static const char *weather_code_text(int code)
 {
-    if (code >= 0 && code < 39) {
+    if (code >= 0 && code < 32) {
         return WEATHER_TEXT[code];
     }
-    return "未知";
+    /* 中国气象局扩展代码（小米接口 current.weather 会返回，如 53=霾） */
+    switch (code) {
+    case 32:
+        return "浓雾";
+    case 33:
+        return "龙卷风";
+    case 34:
+        return "弱高吹雪";
+    case 35:
+        return "轻雾";
+    case 49:
+        return "强浓雾";
+    case 53:
+        return "霾";
+    case 54:
+        return "中度霾";
+    case 55:
+        return "重度霾";
+    case 56:
+        return "严重霾";
+    case 57:
+        return "大雾";
+    case 58:
+        return "特强浓雾";
+    case 301:
+        return "雨";
+    case 302:
+        return "雪";
+    default:
+        return "未知";
+    }
 }
 
 /* 预警等级：0 未知/其他，1 蓝，2 黄，3 橙，4 红 */
@@ -96,6 +126,43 @@ static void copy_utf8(char *dst, size_t cap, const char *src)
     }
     memcpy(dst, src, n);
     dst[n] = '\0';
+}
+
+/* 从一条预警对象里取出画面用的种类文字与等级。
+ * 画面只显示预警种类（type，如 寒潮/大雾/低温），颜色代表等级；
+ * type 缺失才退回 title/buttonName。等级优先取 level 字段，
+ * 缺失时用完整标题兜底（type 本身不含颜色字）。 */
+static void alert_item_of(const cJSON *item, char *text, size_t text_cap, uint8_t *lv_out)
+{
+    const cJSON *src = NULL;
+    const char *keys[] = {"type", "title", "buttonName"};
+    for (int i = 0; i < 3; ++i) {
+        const cJSON *candidate = cJSON_GetObjectItemCaseSensitive(item, keys[i]);
+        if (cJSON_IsString(candidate) && candidate->valuestring != NULL &&
+            candidate->valuestring[0] != '\0') {
+            src = candidate;
+            break;
+        }
+    }
+    copy_utf8(text, text_cap, src ? src->valuestring : "天气预警");
+
+    char title[80] = "";
+    const cJSON *title_item = cJSON_GetObjectItemCaseSensitive(item, "title");
+    if (cJSON_IsString(title_item) && title_item->valuestring != NULL) {
+        copy_utf8(title, sizeof(title), title_item->valuestring);
+    }
+    char level[16] = "";
+    const cJSON *lvl = cJSON_GetObjectItemCaseSensitive(item, "level");
+    if (cJSON_IsString(lvl) && lvl->valuestring != NULL) {
+        copy_utf8(level, sizeof(level), lvl->valuestring);
+    }
+    uint8_t lv = alert_level_of(level);
+    if (lv == 0) {
+        lv = alert_level_of(title[0] ? title : text);
+    }
+    if (lv_out != NULL) {
+        *lv_out = lv;
+    }
 }
 
 static void md5_hex(const char *text, char out[33])
@@ -383,13 +450,35 @@ bool weather_fetch(ss_weather_t *out, time_t now)
 
     const cJSON *alerts = cJSON_GetObjectItemCaseSensitive(root, "alerts");
     if (cJSON_IsArray(alerts)) {
-        /* 多条预警全部展示（最多 SS_MAX_ALERTS 条），按等级从高到低排序
-         * （红>橙>黄>蓝，未知垫底、同级保持接口顺序）。画面每行一条。 */
+        /* 小米接口会把同一条预警重复推送（例如 10:00 和 10:05 各一条，
+         * 种类/标题/等级都相同）：按（种类, 等级）去重，alert_count 也按去重后计数。
+         * 多条预警按等级从高到低排序（红>橙>黄>蓝，未知垫底、同级保持接口顺序），
+         * 最多展示 SS_MAX_ALERTS 条，画面每行一条。 */
         int total = cJSON_GetArraySize(alerts);
-        int valid_total = 0;
+        int unique_total = 0;
         for (int a = 0; a < total; ++a) {
-            if (cJSON_IsObject(cJSON_GetArrayItem(alerts, a))) {
-                valid_total++;
+            const cJSON *item = cJSON_GetArrayItem(alerts, a);
+            if (!cJSON_IsObject(item)) {
+                continue;
+            }
+            char text[SS_ALERT_TEXT_LEN];
+            uint8_t lv = 0;
+            alert_item_of(item, text, sizeof(text), &lv);
+            bool dup = false;
+            for (int b = 0; b < a && !dup; ++b) {
+                const cJSON *other = cJSON_GetArrayItem(alerts, b);
+                if (!cJSON_IsObject(other)) {
+                    continue;
+                }
+                char otext[SS_ALERT_TEXT_LEN];
+                uint8_t olv = 0;
+                alert_item_of(other, otext, sizeof(otext), &olv);
+                if (olv == lv && strcmp(otext, text) == 0) {
+                    dup = true;
+                }
+            }
+            if (!dup) {
+                unique_total++;
             }
         }
         int stored = 0;
@@ -399,45 +488,28 @@ bool weather_fetch(ss_weather_t *out, time_t now)
                 if (!cJSON_IsObject(item)) {
                     continue;
                 }
-                /* 画面只显示预警种类（type，如 寒潮/大雾/低温），颜色已经代表等级；
-                 * type 缺失才退回标题文字。 */
-                const cJSON *src = NULL;
-                const char *keys[] = {"type", "title", "buttonName"};
-                for (int i = 0; i < 3; ++i) {
-                    const cJSON *candidate = cJSON_GetObjectItemCaseSensitive(item, keys[i]);
-                    if (cJSON_IsString(candidate) && candidate->valuestring != NULL &&
-                        candidate->valuestring[0] != '\0') {
-                        src = candidate;
-                        break;
-                    }
-                }
-                char text[80] = "";
-                copy_utf8(text, sizeof(text), src ? src->valuestring : "天气预警");
-                /* 等级判断优先用 level 字段（"蓝色"/"黄色"/"橙色"/"红色"）；
-                 * 缺失时用完整标题兜底（type 本身不含颜色字）。 */
-                char title[80] = "";
-                const cJSON *title_item = cJSON_GetObjectItemCaseSensitive(item, "title");
-                if (cJSON_IsString(title_item) && title_item->valuestring != NULL) {
-                    copy_utf8(title, sizeof(title), title_item->valuestring);
-                }
-                char level[16] = "";
-                const cJSON *lvl = cJSON_GetObjectItemCaseSensitive(item, "level");
-                if (cJSON_IsString(lvl) && lvl->valuestring != NULL) {
-                    copy_utf8(level, sizeof(level), lvl->valuestring);
-                }
-                uint8_t lv = alert_level_of(level);
-                if (lv == 0) {
-                    lv = alert_level_of(title[0] ? title : text);
-                }
+                char text[SS_ALERT_TEXT_LEN];
+                uint8_t lv = 0;
+                alert_item_of(item, text, sizeof(text), &lv);
                 if ((int)lv != want_rank) {
                     continue;
                 }
-                copy_utf8(tmp.alerts[stored], sizeof(tmp.alerts[stored]), text);
+                bool dup = false;
+                for (int j = 0; j < stored; ++j) {
+                    if (tmp.alert_levels[j] == lv && strcmp(tmp.alerts[j], text) == 0) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) {
+                    continue;
+                }
+                snprintf(tmp.alerts[stored], sizeof(tmp.alerts[stored]), "%s", text);
                 tmp.alert_levels[stored] = lv;
                 stored++;
             }
         }
-        tmp.alert_count = (uint8_t)(valid_total > 255 ? 255 : valid_total);
+        tmp.alert_count = (uint8_t)(unique_total > 255 ? 255 : unique_total);
     }
 
     cJSON_Delete(root);

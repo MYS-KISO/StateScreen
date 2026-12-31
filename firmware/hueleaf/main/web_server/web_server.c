@@ -272,6 +272,8 @@ static esp_err_t state_get_handler(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "balance_try_at", (double)st.balance_try_at);
     cJSON_AddStringToObject(root, "balance_error", balance_error_name(st.balance_error));
     cJSON_AddBoolToObject(root, "token_bad", st.balance_token_bad);
+    cJSON_AddBoolToObject(root, "sid_bad", st.balance_sid_bad);
+    cJSON_AddBoolToObject(root, "tgc_bad", st.balance_tgc_bad);
     cJSON_AddBoolToObject(root, "flush_ok", st.flush_ok);
     cJSON_AddNumberToObject(root, "flush_at", (double)st.flush_at);
     cJSON_AddNumberToObject(root, "flush_count", (double)st.flush_count);
@@ -423,9 +425,10 @@ static esp_err_t schedule_post_handler(httpd_req_t *req)
             cJSON_AddStringToObject(res, "missing", missing);
         }
     } else {
-        cJSON_AddStringToObject(res, "error",
-                                err == ESP_ERR_NO_MEM ? "no memory"
-                                                      : "invalid schedule json or nvs full");
+        const char *message = "设备存储空间不足或写入失败";
+        if (err == ESP_ERR_NO_MEM) message = "设备内存不足";
+        if (err == ESP_ERR_INVALID_ARG) message = missing[0] ? missing : "请检查课表 JSON 格式和 courses 数组";
+        cJSON_AddStringToObject(res, "error", message);
     }
     char *out = cJSON_PrintUnformatted(res);
     cJSON_Delete(res);

@@ -31,6 +31,8 @@ typedef struct {
     time_t balance_try_at;     /* 最近一次尝试/推送时间 */
     uint8_t balance_error;     /* 最近一次失败原因（ss_balance_err_t） */
     bool balance_token_bad;    /* 访问令牌被判定为已失效 */
+    bool balance_sid_bad;      /* 旧接口会话凭据被判定为已失效 */
+    bool balance_tgc_bad;      /* 旧接口 CAS TGC 被判定为已失效 */
     bool flush_ok;             /* 最近一次刷屏是否成功 */
     time_t flush_at;           /* 最近一次成功刷屏时间 */
     uint32_t flush_count;
@@ -43,8 +45,8 @@ void status_set_wifi(bool up);
 void status_set_time_synced(time_t now);
 void status_set_weather(bool ok, time_t now);
 void status_set_balance(bool has_data, bool ok, time_t now);
-/* 记录余额失败原因与 token 状态；成功时由 status_set_balance(ok=true) 自动清零 */
-void status_set_balance_error(uint8_t err, bool token_bad);
+/* 记录余额失败原因与各凭据状态；成功时由 status_set_balance(ok=true) 自动清零 */
+void status_set_balance_error(uint8_t err, bool token_bad, bool sid_bad, bool tgc_bad);
 void status_set_flush(bool ok, time_t now, uint32_t hash);
 void status_set_standby(bool active, bool present);
 void status_snapshot(ss_status_t *out);

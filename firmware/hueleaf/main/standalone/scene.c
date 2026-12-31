@@ -35,7 +35,7 @@ enum {
     ELEM_OUTLINE = 2,
     ELEM_LINE = 3,
     ELEM_TEXT = 4,
-    ELEM_DITHER_FILL = 5,   /* 两种颜色 2×2 棋盘抖动混色（如红+黄≈橙） */
+    ELEM_DITHER_FILL = 5,   /* 两种颜色 4×4 Bayer 有序抖动混色（如红+黄≈橙） */
 };
 
 typedef struct {
@@ -47,6 +47,7 @@ typedef struct {
     uint8_t thickness;
     uint8_t hashed;      /* 是否参与内容指纹（刷新时间、进度条为 0） */
     uint8_t radius;      /* 圆角半径（仅圆角元素 >0；其余为 0 表示直角） */
+    uint8_t halo_color;  /* 文字 1px 外描边颜色；0xFF 表示无描边 */
     int16_t x0;
     int16_t y0;
     int16_t x1;
@@ -113,7 +114,7 @@ static void add_fill(int x0, int y0, int x1, int y1, uint8_t color, bool hashed)
     e->color = color;
 }
 
-/* 两种墨色按棋盘格交替，远看混成中间色（六色屏没有橙色，红+黄≈橙）；
+/* 两种墨色混成中间色（六色屏没有橙色，红+黄≈橙）；4×4 Bayer 抖动，
  * 圆角版本见 add_round_dither_fill。 */
 
 
@@ -195,8 +196,8 @@ static void add_line(int x0, int x1, int y, int thickness, uint8_t color, bool h
     e->thickness = (uint8_t)(thickness > 0 ? thickness : 1);
 }
 
-static void add_text(int x, int y, int size, uint8_t color, int align,
-                     const char *text, bool hashed)
+static void add_text_ex(int x, int y, int size, uint8_t color, int halo_color,
+                        int align, const char *text, bool hashed)
 {
     const ss_font_t *font = font_get(size);
     if (font == NULL || text == NULL || text[0] == '\0') {
@@ -221,12 +222,19 @@ static void add_text(int x, int y, int size, uint8_t color, int align,
     e->x1 = e->x0;
     e->y1 = e->y0;
     e->color = color;
+    e->halo_color = (uint8_t)(halo_color >= 0 ? halo_color : 0xFF);
     e->font_size = (uint8_t)size;
     e->align = (uint8_t)align;
     e->text_off = (uint16_t)s_scene.pool_used;
     e->text_len = (uint16_t)len;
     memcpy(s_scene.pool + s_scene.pool_used, text, len + 1);
     s_scene.pool_used += len + 1;
+}
+
+static void add_text(int x, int y, int size, uint8_t color, int align,
+                     const char *text, bool hashed)
+{
+    add_text_ex(x, y, size, color, -1, align, text, hashed);
 }
 
 /* 超宽文本截断并追加省略号（不切断 UTF-8 字符） */
@@ -319,6 +327,7 @@ static uint32_t scene_hash(void)
 #define ALERT_TEXT_GAP 30
 #define ALERT_TAG_RADIUS 4
 #define STATUS_PILL_RADIUS 8
+#define ORANGE_RED_THRESHOLD 6   /* 橙色预警：红 10/16(62.5%) + 黄 6/16 的 4×4 Bayer 有序抖动 */
 
 #define CHIP_LEVEL_RAIN 0x10
 #define CHIP_LEVEL_OVERFLOW 0x11
@@ -597,6 +606,7 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                 int box_x = x;
                 int box_x1 = x + c->w;
                 uint8_t fg = COLOR_WHITE;
+                int halo = -1;
                 if (c->level == CHIP_LEVEL_RAIN) {
                     add_round_outline(box_x, top, box_x1, bottom, COLOR_BLUE, 2,
                                       ALERT_TAG_RADIUS, true);
@@ -606,10 +616,11 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                                    ALERT_TAG_RADIUS, true);
                     fg = COLOR_WHITE;
                 } else if (c->level == 3) {
-                    /* 六色屏无橙：红+黄 2×2 抖动混色，白字 */
+                    /* 六色屏无橙：红+黄 4×4 Bayer 有序抖动（62.5% 红），黑字加 1px 白描边保证可读 */
                     add_round_dither_fill(box_x, top, box_x1, bottom, COLOR_RED,
                                           COLOR_YELLOW, ALERT_TAG_RADIUS, true);
-                    fg = COLOR_WHITE;
+                    fg = COLOR_BLACK;
+                    halo = COLOR_WHITE;
                 } else if (c->level == 2) {
                     add_round_fill(box_x, top, box_x1, bottom, COLOR_YELLOW,
                                    ALERT_TAG_RADIUS, true);
@@ -623,7 +634,12 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                                    ALERT_TAG_RADIUS, true);
                     fg = COLOR_WHITE;
                 }
-                add_text(box_x + c->w / 2, top + 1, 17, fg, ALIGN_CENTER, c->text, true);
+                if (halo >= 0) {
+                    add_text_ex(box_x + c->w / 2, top + 1, 17, fg, halo,
+                                ALIGN_CENTER, c->text, true);
+                } else {
+                    add_text(box_x + c->w / 2, top + 1, 17, fg, ALIGN_CENTER, c->text, true);
+                }
                 x += c->w + 6;
             }
         }
@@ -876,6 +892,7 @@ static void draw_text_column(const ss_elem_t *e, int x)
         if (glyph_for(font, cp, &idx)) {
             if (x >= pen_x && x < pen_x + (int)font->cell_w) {
                 int gx = x - pen_x;
+                bool has_halo = e->halo_color != 0xFF;
                 for (int gy = 0; gy < (int)font->cell_h; ++gy) {
                     int y = e->y0 + gy;
                     if (y < 0 || y >= FRAME_H) {
@@ -883,6 +900,12 @@ static void draw_text_column(const ss_elem_t *e, int x)
                     }
                     if (font_glyph_pixel(font, idx, gx, gy)) {
                         s_pixels[y] = e->color;
+                    } else if (has_halo &&
+                               (font_glyph_pixel(font, idx, gx - 1, gy) ||
+                                font_glyph_pixel(font, idx, gx + 1, gy) ||
+                                font_glyph_pixel(font, idx, gx, gy - 1) ||
+                                font_glyph_pixel(font, idx, gx, gy + 1))) {
+                        s_pixels[y] = e->halo_color;
                     }
                 }
             }
@@ -895,6 +918,21 @@ static void draw_text_column(const ss_elem_t *e, int x)
 }
 
 /* 点 (x,y) 是否在圆角矩形内：与 tools/preview_standalone.py 的 _inside 算法一致 */
+/* 4×4 Bayer 有序抖动：返回 true 时取 color（红），false 取 color2（黄）；
+ * 阈值 6 对应 10/16 = 62.5% 红（绝对屏幕坐标，与 tools/preview_standalone.py 一致） */
+static bool orange_mask_red(int x, int y, int x0, int y0)
+{
+    (void)x0;
+    (void)y0;
+    static const uint8_t bayer[4][4] = {
+        { 0, 8, 2, 10 },
+        { 12, 4, 14, 6 },
+        { 3, 11, 1, 9 },
+        { 15, 7, 13, 5 },
+    };
+    return bayer[y & 3][x & 3] >= ORANGE_RED_THRESHOLD;
+}
+
 static bool in_round_rect(int x, int y, int x0, int y0, int x1, int y1, int r)
 {
     if (x < x0 || x > x1 || y < y0 || y > y1) {
@@ -960,12 +998,14 @@ static void render_column(int x)
                     int r = elem_radius(e);
                     for (int y = y0; y <= y1; ++y) {
                         if (in_round_rect(x, y, e->x0, e->y0, e->x1, e->y1, r)) {
-                            s_pixels[y] = (((x + y) & 1) == 0) ? e->color : e->color2;
+                            s_pixels[y] = orange_mask_red(x, y, e->x0, e->y0)
+                                              ? e->color : e->color2;
                         }
                     }
                 } else {
                     for (int y = y0; y <= y1; ++y) {
-                        s_pixels[y] = (((x + y) & 1) == 0) ? e->color : e->color2;
+                        s_pixels[y] = orange_mask_red(x, y, e->x0, e->y0)
+                                          ? e->color : e->color2;
                     }
                 }
             }

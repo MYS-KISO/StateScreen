@@ -43,15 +43,19 @@ void status_set_balance(bool has_data, bool ok, time_t now)
         s_status.balance_ok_at = now;
         s_status.balance_error = SS_BALANCE_ERR_NONE;
         s_status.balance_token_bad = false;
+        s_status.balance_sid_bad = false;
+        s_status.balance_tgc_bad = false;
     }
     portEXIT_CRITICAL(&s_status_lock);
 }
 
-void status_set_balance_error(uint8_t err, bool token_bad)
+void status_set_balance_error(uint8_t err, bool token_bad, bool sid_bad, bool tgc_bad)
 {
     portENTER_CRITICAL(&s_status_lock);
     s_status.balance_error = err;
     s_status.balance_token_bad = token_bad;
+    s_status.balance_sid_bad = sid_bad;
+    s_status.balance_tgc_bad = tgc_bad;
     portEXIT_CRITICAL(&s_status_lock);
 }
 

@@ -210,10 +210,10 @@ def parse(data: dict, now: datetime | None = None) -> dict:
     alert_level = ""
     alert_title = ""
     raw_alerts = [a for a in (data.get("alerts") or []) if isinstance(a, dict)]
-    alert_count = len(raw_alerts)
-    # 全部预警按等级从高到低排序（红>橙>黄>蓝，同级保持接口顺序），
-    # 画面每行显示一个种类（type），颜色代表等级。
-    ranked = []
+    # 小米接口会把同一条预警重复推送（例如 10:00 和 10:05 各一条，
+    # 种类/标题/等级完全相同）：按（种类, 等级）去重，重复时保留 pubTime 更新的那条。
+    deduped: dict[tuple, tuple] = {}
+    order = []
     for item in raw_alerts:
         title = (item.get("title") or item.get("type") or item.get("buttonName")
                  or "天气预警")
@@ -227,11 +227,22 @@ def parse(data: dict, now: datetime | None = None) -> dict:
                     break
         rank = next((r for r, ch in enumerate(("蓝", "黄", "橙", "红"), start=1)
                      if ch in level), 0)
-        ranked.append((rank, kind, level, title))
+        pub = str(item.get("pubTime") or "")
+        key = (kind, level)
+        entry = (rank, kind, level, title, pub)
+        if key not in deduped:
+            deduped[key] = entry
+            order.append(key)
+        elif pub > deduped[key][4]:
+            deduped[key] = entry
+    # 全部预警按等级从高到低排序（红>橙>黄>蓝，同级保持接口顺序），
+    # 画面每行显示一个种类（type），颜色代表等级。
+    ranked = [deduped[k] for k in order]
     ranked.sort(key=lambda item: -item[0])
-    alerts_out = [{"text": kind, "level": level} for _, kind, level, _ in ranked]
+    alert_count = len(ranked)
+    alerts_out = [{"text": kind, "level": level} for _, kind, level, _, _ in ranked]
     if ranked:
-        _, alert, alert_level, alert_title = ranked[0]
+        _, alert, alert_level, alert_title, _ = ranked[0]
 
     aqi_node = data.get("aqi") or {}
 

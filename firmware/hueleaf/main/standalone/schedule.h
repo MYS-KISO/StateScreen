@@ -53,7 +53,7 @@ bool schedule_active_json(char **out, size_t *len);
 /*
  * 校验并保存网页上传的课表 JSON 到 NVS，成功后置位「需要重新加载」。
  * 校验失败返回 ESP_ERR_INVALID_ARG；NVS 写入失败返回 ESP_FAIL。
- * missing（可传 NULL）：字库中缺少的字符（UTF-8，可能为空），仅作警告、不阻止保存。
+ * missing（可传 NULL）：成功时返回缺字警告，参数无效时返回校验原因（可能为空）。
  */
 esp_err_t schedule_save_uploaded(const char *json, size_t len,
                                  char *missing, size_t missing_cap);
