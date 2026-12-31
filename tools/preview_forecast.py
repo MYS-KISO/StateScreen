@@ -44,21 +44,11 @@ def preview(multiple=False, mode='normal', balances=(83.28, 165.70), output=None
     s.line(16, 464, 52, 2, K)
     s.text(22, 64, 38, B, 0, '多云 12℃')
     s.text(24, 114, 17, K, 0, '最高 15℃ / 最低 6℃')
-    if multiple:
-        for i,(label,bg,fg) in enumerate([
-            ('暴雨',ui.RED,ui.WHITE),('雷电',None,K),
-            ('大风',ui.YELLOW,K),('寒潮',B,ui.WHITE)]):
-            x,y = 250+(i%2)*107, 59+(i//2)*31
-            if bg is None:
-                s.round_dither_fill(x,y,x+98,y+26,ui.RED,ui.YELLOW,6)
-            else:
-                s.round_fill(x,y,x+98,y+26,bg,6)
-            s.text(x+49,y+2,17,fg,1,'▲ '+label,halo=ui.WHITE if bg is None else None)
-        s.text(456,119,17,B,2,'3小时后小雨')
-    else:
-        s.round_fill(276, 70, 456, 103, ui.YELLOW, 6)
-        s.text(366, 72, 24, K, 1, '▲ 大风黄色预警')
-        s.text(456, 114, 17, B, 2, '3小时后小雨')
+    samples = [('暴雨','红色'), ('雷电','橙色'), ('大风','黄色'), ('寒潮','蓝色')]
+    alerts = samples if multiple else samples[2:3]
+    weather = dict(high='15', low='6', rain_in_hours=3, rain_text='小雨',
+                   alerts=[dict(text=text, level=level) for text,level in alerts])
+    ui.weather_alerts(s, fonts, weather, fonts[38].width('多云 12℃'), life=True)
 
     s.line(16,464,149,1,K)
     for i,(w,t) in enumerate(zip(['多云','阴','小雨','小雨','阴','多云'],[13,14,13,12,13,14])):

@@ -506,41 +506,189 @@ static void life_text(int x, int y, int size, int color, int align, int width, c
     add_text(x,y,size,color,align,fit,true);
 }
 
-static void life_alerts(const ss_weather_t *w)
+static void single_alert(const ss_weather_t *w, int y)
 {
     static const char *level[] = {"","蓝色","黄色","橙色","红色"};
     static const uint8_t bg[] = {COLOR_BLACK,COLOR_BLUE,COLOR_YELLOW,COLOR_RED,COLOR_RED};
-    for (int i=0; i<w->alert_count && i<4; ++i) {
-        bool single = w->alert_count == 1;
-        int x = single ? 276 : 250 + (i%2)*107;
-        int y = single ? 70 : 59 + (i/2)*31;
-        int width = single ? 180 : 98, height = single ? 33 : 26;
-        int l = w->alert_levels[i] <= 4 ? w->alert_levels[i] : 0;
-        char label[96], fit[96];
-        if (i==3 && w->alert_count>4) {
-            snprintf(label,sizeof(label),"▲ +%d",w->alert_count-3);
-            l = 0;
-        } else if (single && !strstr(w->alerts[i],"预警")) {
-            snprintf(label,sizeof(label),"▲ %s%s预警",w->alerts[i],level[l]);
-        } else {
-            snprintf(label,sizeof(label),"▲ %s",w->alerts[i]);
-        }
-        if (l==3)
-            add_round_dither_fill(x,y,x+width,y+height,COLOR_RED,COLOR_YELLOW,6,true);
-        else
-            add_round_fill(x,y,x+width,y+height,bg[l],6,true);
-        int size = single && font_get(24) && font_text_width(font_get(24),label)<=width-4 ? 24 : 17;
-        fit_text(size,label,width-4,fit,sizeof(fit));
-        add_text_ex(x+width/2,y+(height-size)/2-1,size,
-                    l==2 || l==3 ? COLOR_BLACK : COLOR_WHITE,l==3 ? COLOR_WHITE : -1,
-                    ALIGN_CENTER,fit,true);
+    int l = w->alert_levels[0] <= 4 ? w->alert_levels[0] : 0;
+    char label[96], fit[96];
+    const char *kind = w->alerts[0];
+    if (strstr(kind,"预警"))
+        snprintf(label,sizeof(label),"▲ %s",kind);
+    else
+        snprintf(label,sizeof(label),"▲ %s%s预警",kind,strstr(kind,"色") ? "" : level[l]);
+    if (l == 3)
+        add_round_dither_fill(280,y,460,y+33,COLOR_RED,COLOR_YELLOW,6,true);
+    else
+        add_round_fill(280,y,460,y+33,bg[l],6,true);
+    int size = font_get(24) && font_text_width(font_get(24),label)<=176 ? 24 : 17;
+    fit_text(size,label,176,fit,sizeof(fit));
+    add_text_ex(370,y+(size==24 ? 2 : 6),size,
+                l==2 || l==3 ? COLOR_BLACK : COLOR_WHITE,l==3 ? COLOR_WHITE : -1,
+                ALIGN_CENTER,fit,true);
+}
+
+static void weather_alerts(const ss_weather_t *weather, int weather_text_w, bool life)
+{
+    bool single = weather->alert_count == 1 && weather->alerts[0][0];
+    if (single) single_alert(weather, life ? 70 : 62);
+    /* 右侧小标签（预警 / ▲+N / 降雨提示）：行内从左往右按顺序排、整行右对齐；
+     * 最多 3 行（标签高 24、行距 27），放不下的预警合成黑色「▲+N」色块，
+     * 降雨提示排在最后，能放下才放。与 tools/preview_standalone.py 同步。 */
+    const ss_font_t *small = font_get(17);
+    int high_low_w = 0;
+    if (weather->has_high_low) {
+        char hl[64];
+        snprintf(hl, sizeof(hl), life ? "最高 %s℃ / 最低 %s℃" : "最高 %s / 最低 %s", weather->high, weather->low);
+        high_low_w = small ? font_text_width(small, hl) : 0;
     }
-    char rain[64] = "";
-    if (w->rain_stop_in_hours>0)
-        snprintf(rain,sizeof(rain),"%d小时后雨停",w->rain_stop_in_hours);
-    else if (w->rain_in_hours>0)
-        snprintf(rain,sizeof(rain),"%d小时后%s",w->rain_in_hours,w->rain_text);
-    life_text(456,119,17,COLOR_BLUE,ALIGN_RIGHT,210,rain);
+    int x_min[ALERT_MAX_ROWS];
+    for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
+        int xm;
+        if (!single && r <= 1) {
+            xm = (life ? 22 : 20) + weather_text_w + ALERT_TEXT_GAP;
+        } else if (high_low_w) {
+            xm = (life ? 24 : 20) + high_low_w + ALERT_TEXT_GAP;
+        } else {
+            xm = 20;
+        }
+        if (xm < 20) {
+            xm = 20;
+        }
+        if (xm > 364) {
+            xm = 364;
+        }
+        x_min[r] = xm;
+    }
+
+    chip_t alert_chips[SS_MAX_ALERTS];
+    int n_alert = 0;
+    int src_rows = weather->alert_count > SS_MAX_ALERTS ? SS_MAX_ALERTS
+                                                       : (int)weather->alert_count;
+    for (int i = 0; !single && i < src_rows; ++i) {
+        if (weather->alerts[i][0] == '\0') {
+            break;
+        }
+        chip_t c;
+        memset(&c, 0, sizeof(c));
+        snprintf(c.text, sizeof(c.text), "▲ %s", weather->alerts[i]);
+        c.level = weather->alert_levels[i];
+        c.w = chip_fit_w(small, c.text);
+        alert_chips[n_alert++] = c;
+    }
+
+    chip_row_t rows[ALERT_MAX_ROWS];
+    int dropped = layout_chips(alert_chips, n_alert, rows, x_min, small);
+    int placed_alerts = n_alert - dropped;
+    int remaining = single ? 0 : (int)weather->alert_count - placed_alerts;
+    if (remaining < 0) {
+        remaining = 0;
+    }
+    while (remaining > 0) {
+        chip_t trial[SS_MAX_ALERTS + 1];
+        int tn = 0;
+        for (int i = 0; i < placed_alerts; ++i) {
+            trial[tn++] = alert_chips[i];
+        }
+        chip_t ov;
+        memset(&ov, 0, sizeof(ov));
+        snprintf(ov.text, sizeof(ov.text), "▲+%d", remaining);
+        ov.level = CHIP_LEVEL_OVERFLOW;
+        ov.w = chip_fit_w(small, ov.text);
+        trial[tn++] = ov;
+        chip_row_t rows_try[ALERT_MAX_ROWS];
+        int d = layout_chips(trial, tn, rows_try, x_min, small);
+        if (d == 0) {
+            memcpy(rows, rows_try, sizeof(rows));
+            break;
+        }
+        if (placed_alerts == 0) {
+            break;
+        }
+        /* 三行都满了：少显示一条预警腾出位置放 ▲+N 色块 */
+        placed_alerts--;
+        remaining++;
+    }
+
+    if (weather->rain_stop_in_hours > 0 || weather->rain_in_hours > 0) {
+        chip_t trial[SS_MAX_ALERTS + 3];
+        int tn = 0;
+        for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
+            for (int k = 0; k < rows[r].count; ++k) {
+                trial[tn++] = rows[r].items[k];
+            }
+        }
+        chip_t rc;
+        memset(&rc, 0, sizeof(rc));
+        if (weather->rain_stop_in_hours > 0) {
+            snprintf(rc.text, sizeof(rc.text), "%dh后雨停", weather->rain_stop_in_hours);
+        } else {
+            snprintf(rc.text, sizeof(rc.text), "%dh后%s", weather->rain_in_hours,
+                     weather->rain_text[0] ? weather->rain_text : "小雨");
+        }
+        rc.level = CHIP_LEVEL_RAIN;
+        rc.w = chip_fit_w(small, rc.text);
+        trial[tn++] = rc;
+        chip_row_t rows_try[ALERT_MAX_ROWS];
+        if (layout_chips(trial, tn, rows_try, x_min, small) == 0) {
+            memcpy(rows, rows_try, sizeof(rows));
+        }
+    }
+
+    for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
+        if (rows[r].count == 0) {
+            continue;
+        }
+        int total_w = 0;
+        for (int k = 0; k < rows[r].count; ++k) {
+            total_w += rows[r].items[k].w + 6;
+        }
+        total_w -= 6;
+        int x = 460 - total_w;
+        int top = single ? (life ? 110 : 102) : 56 + r * ALERT_ROW_PITCH;
+        int bottom = top + ALERT_TAG_H - 1;
+        for (int k = 0; k < rows[r].count; ++k) {
+            const chip_t *c = &rows[r].items[k];
+            int box_x = x;
+            int box_x1 = x + c->w;
+            uint8_t fg = COLOR_WHITE;
+            int halo = -1;
+            if (c->level == CHIP_LEVEL_RAIN) {
+                add_round_outline(box_x, top, box_x1, bottom, COLOR_BLUE, 2,
+                                  ALERT_TAG_RADIUS, true);
+                fg = COLOR_BLUE;
+            } else if (c->level == CHIP_LEVEL_OVERFLOW) {
+                add_round_fill(box_x, top, box_x1, bottom, COLOR_BLACK,
+                               ALERT_TAG_RADIUS, true);
+                fg = COLOR_WHITE;
+            } else if (c->level == 3) {
+                /* 六色屏无橙：红+黄 4×4 Bayer 有序抖动（62.5% 红），黑字加 1px 白描边保证可读 */
+                add_round_dither_fill(box_x, top, box_x1, bottom, COLOR_RED,
+                                      COLOR_YELLOW, ALERT_TAG_RADIUS, true);
+                fg = COLOR_BLACK;
+                halo = COLOR_WHITE;
+            } else if (c->level == 2) {
+                add_round_fill(box_x, top, box_x1, bottom, COLOR_YELLOW,
+                               ALERT_TAG_RADIUS, true);
+                fg = COLOR_BLACK;
+            } else if (c->level == 1) {
+                add_round_fill(box_x, top, box_x1, bottom, COLOR_BLUE,
+                               ALERT_TAG_RADIUS, true);
+                fg = COLOR_WHITE;
+            } else {
+                add_round_fill(box_x, top, box_x1, bottom, COLOR_RED,
+                               ALERT_TAG_RADIUS, true);
+                fg = COLOR_WHITE;
+            }
+            if (halo >= 0) {
+                add_text_ex(box_x + c->w / 2, top + 1, 17, fg, halo,
+                            ALIGN_CENTER, c->text, true);
+            } else {
+                add_text(box_x + c->w / 2, top + 1, 17, fg, ALIGN_CENTER, c->text, true);
+            }
+            x += c->w + 6;
+        }
+    }
 }
 
 static void life_weather(const ss_weather_t *w, time_t now, const struct tm *tm)
@@ -551,6 +699,8 @@ static void life_weather(const ss_weather_t *w, time_t now, const struct tm *tm)
     bool fresh = today && now>=w->updated && now-w->updated<3600;
     if (w->valid) {
         snprintf(buf,sizeof(buf),"%s %s℃",w->text,w->temp);
+        int weather_width = font_get(38) ? font_text_width(font_get(38),buf) : 222;
+        if (weather_width > 222) weather_width = 222;
         life_text(22,64,38,COLOR_BLUE,ALIGN_LEFT,222,buf);
         if (fresh && w->has_high_low) {
             snprintf(buf,sizeof(buf),"最高 %s℃ / 最低 %s℃",w->high,w->low);
@@ -559,7 +709,7 @@ static void life_weather(const ss_weather_t *w, time_t now, const struct tm *tm)
             strftime(buf,sizeof(buf),"更新 %m/%d %H:%M",&updated);
             add_text(24,114,17,COLOR_RED,ALIGN_LEFT,buf,true);
         }
-        if (fresh) life_alerts(w);
+        if (fresh) weather_alerts(w,weather_width,true);
     } else add_text(22,64,34,COLOR_BLUE,ALIGN_LEFT,"天气 —",true);
     add_line(16,464,149,1,COLOR_BLACK,true);
     for (int i=0; i<6; ++i) {
@@ -747,166 +897,12 @@ uint32_t scene_build(const ss_schedule_t *schedule,
         snprintf(buf, sizeof(buf), "%s %s℃", weather->text, weather->temp);
         const ss_font_t *weather_font = font_get(34);
         int weather_text_w = weather_font ? font_text_width(weather_font, buf) : 200;
-        add_text(20, 56, 34, COLOR_BLUE, ALIGN_LEFT, buf, true);
+        if (weather->alert_count == 1 && weather_text_w > 248)
+            life_text(20,56,34,COLOR_BLUE,ALIGN_LEFT,248,buf);
+        else
+            add_text(20, 56, 34, COLOR_BLUE, ALIGN_LEFT, buf, true);
 
-        /* 右侧小标签（预警 / ▲+N / 降雨提示）：行内从左往右按顺序排、整行右对齐；
-         * 最多 3 行（标签高 24、行距 27），放不下的预警合成黑色「▲+N」色块，
-         * 降雨提示排在最后，能放下才放。与 tools/preview_standalone.py 同步。 */
-        const ss_font_t *small = font_get(17);
-        int high_low_w = 0;
-        if (weather->has_high_low) {
-            char hl[64];
-            snprintf(hl, sizeof(hl), "最高 %s / 最低 %s", weather->high, weather->low);
-            high_low_w = small ? font_text_width(small, hl) : 0;
-        }
-        int x_min[ALERT_MAX_ROWS];
-        for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
-            int xm;
-            if (r <= 1) {
-                xm = 20 + weather_text_w + ALERT_TEXT_GAP;
-            } else if (high_low_w) {
-                xm = 20 + high_low_w + ALERT_TEXT_GAP;
-            } else {
-                xm = 20;
-            }
-            if (xm < 20) {
-                xm = 20;
-            }
-            if (xm > 364) {
-                xm = 364;
-            }
-            x_min[r] = xm;
-        }
-
-        chip_t alert_chips[SS_MAX_ALERTS];
-        int n_alert = 0;
-        int src_rows = weather->alert_count > SS_MAX_ALERTS ? SS_MAX_ALERTS
-                                                           : (int)weather->alert_count;
-        for (int i = 0; i < src_rows; ++i) {
-            if (weather->alerts[i][0] == '\0') {
-                break;
-            }
-            chip_t c;
-            memset(&c, 0, sizeof(c));
-            snprintf(c.text, sizeof(c.text), "▲ %s", weather->alerts[i]);
-            c.level = weather->alert_levels[i];
-            c.w = chip_fit_w(small, c.text);
-            alert_chips[n_alert++] = c;
-        }
-
-        chip_row_t rows[ALERT_MAX_ROWS];
-        int dropped = layout_chips(alert_chips, n_alert, rows, x_min, small);
-        int placed_alerts = n_alert - dropped;
-        int remaining = (int)weather->alert_count - placed_alerts;
-        if (remaining < 0) {
-            remaining = 0;
-        }
-        while (remaining > 0) {
-            chip_t trial[SS_MAX_ALERTS + 1];
-            int tn = 0;
-            for (int i = 0; i < placed_alerts; ++i) {
-                trial[tn++] = alert_chips[i];
-            }
-            chip_t ov;
-            memset(&ov, 0, sizeof(ov));
-            snprintf(ov.text, sizeof(ov.text), "▲+%d", remaining);
-            ov.level = CHIP_LEVEL_OVERFLOW;
-            ov.w = chip_fit_w(small, ov.text);
-            trial[tn++] = ov;
-            chip_row_t rows_try[ALERT_MAX_ROWS];
-            int d = layout_chips(trial, tn, rows_try, x_min, small);
-            if (d == 0) {
-                memcpy(rows, rows_try, sizeof(rows));
-                break;
-            }
-            if (placed_alerts == 0) {
-                break;
-            }
-            /* 三行都满了：少显示一条预警腾出位置放 ▲+N 色块 */
-            placed_alerts--;
-            remaining++;
-        }
-
-        if (weather->rain_stop_in_hours > 0 || weather->rain_in_hours > 0) {
-            chip_t trial[SS_MAX_ALERTS + 3];
-            int tn = 0;
-            for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
-                for (int k = 0; k < rows[r].count; ++k) {
-                    trial[tn++] = rows[r].items[k];
-                }
-            }
-            chip_t rc;
-            memset(&rc, 0, sizeof(rc));
-            if (weather->rain_stop_in_hours > 0) {
-                snprintf(rc.text, sizeof(rc.text), "%dh后雨停", weather->rain_stop_in_hours);
-            } else {
-                snprintf(rc.text, sizeof(rc.text), "%dh后%s", weather->rain_in_hours,
-                         weather->rain_text[0] ? weather->rain_text : "小雨");
-            }
-            rc.level = CHIP_LEVEL_RAIN;
-            rc.w = chip_fit_w(small, rc.text);
-            trial[tn++] = rc;
-            chip_row_t rows_try[ALERT_MAX_ROWS];
-            if (layout_chips(trial, tn, rows_try, x_min, small) == 0) {
-                memcpy(rows, rows_try, sizeof(rows));
-            }
-        }
-
-        for (int r = 0; r < ALERT_MAX_ROWS; ++r) {
-            if (rows[r].count == 0) {
-                continue;
-            }
-            int total_w = 0;
-            for (int k = 0; k < rows[r].count; ++k) {
-                total_w += rows[r].items[k].w + 6;
-            }
-            total_w -= 6;
-            int x = 460 - total_w;
-            int top = 56 + r * ALERT_ROW_PITCH;
-            int bottom = top + ALERT_TAG_H - 1;
-            for (int k = 0; k < rows[r].count; ++k) {
-                const chip_t *c = &rows[r].items[k];
-                int box_x = x;
-                int box_x1 = x + c->w;
-                uint8_t fg = COLOR_WHITE;
-                int halo = -1;
-                if (c->level == CHIP_LEVEL_RAIN) {
-                    add_round_outline(box_x, top, box_x1, bottom, COLOR_BLUE, 2,
-                                      ALERT_TAG_RADIUS, true);
-                    fg = COLOR_BLUE;
-                } else if (c->level == CHIP_LEVEL_OVERFLOW) {
-                    add_round_fill(box_x, top, box_x1, bottom, COLOR_BLACK,
-                                   ALERT_TAG_RADIUS, true);
-                    fg = COLOR_WHITE;
-                } else if (c->level == 3) {
-                    /* 六色屏无橙：红+黄 4×4 Bayer 有序抖动（62.5% 红），黑字加 1px 白描边保证可读 */
-                    add_round_dither_fill(box_x, top, box_x1, bottom, COLOR_RED,
-                                          COLOR_YELLOW, ALERT_TAG_RADIUS, true);
-                    fg = COLOR_BLACK;
-                    halo = COLOR_WHITE;
-                } else if (c->level == 2) {
-                    add_round_fill(box_x, top, box_x1, bottom, COLOR_YELLOW,
-                                   ALERT_TAG_RADIUS, true);
-                    fg = COLOR_BLACK;
-                } else if (c->level == 1) {
-                    add_round_fill(box_x, top, box_x1, bottom, COLOR_BLUE,
-                                   ALERT_TAG_RADIUS, true);
-                    fg = COLOR_WHITE;
-                } else {
-                    add_round_fill(box_x, top, box_x1, bottom, COLOR_RED,
-                                   ALERT_TAG_RADIUS, true);
-                    fg = COLOR_WHITE;
-                }
-                if (halo >= 0) {
-                    add_text_ex(box_x + c->w / 2, top + 1, 17, fg, halo,
-                                ALIGN_CENTER, c->text, true);
-                } else {
-                    add_text(box_x + c->w / 2, top + 1, 17, fg, ALIGN_CENTER, c->text, true);
-                }
-                x += c->w + 6;
-            }
-        }
-
+        weather_alerts(weather, weather_text_w, false);
         if (weather->has_high_low) {
             snprintf(buf, sizeof(buf), "最高 %s / 最低 %s", weather->high, weather->low);
             add_text(20, 102, 17, COLOR_BLUE, ALIGN_LEFT, buf, true);

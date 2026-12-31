@@ -443,6 +443,170 @@ def _alert_level_text(level: str, title: str) -> str:
     return ""
 
 
+def weather_alerts(s, fonts, weather, weather_text_w, life=False):
+    # 预警列表：优先 alerts 数组；兼容旧的单条 alert/alert_level
+    alerts = weather.get("alerts")
+    if not isinstance(alerts, list):
+        alerts = []
+        if (weather.get("alert") or "").strip():
+            alerts = [{"text": weather["alert"], "level": weather.get("alert_level") or ""}]
+    count = max(len(alerts), int(weather.get("alert_count") or 0))
+    high_low_text = ""
+    if weather.get("high") and weather.get("low"):
+        high_low_text = f"最高 {weather['high']} / 最低 {weather['low']}"
+    if life and high_low_text:
+        high_low_text = high_low_text.replace(" /", "℃ /") + "℃"
+    high_low_w = fonts[17].width(high_low_text) if high_low_text else 0
+    single = count == 1 and alerts and alerts[0].get("text")
+    if single:
+        kind = alerts[0]["text"]
+        level = _alert_level_text(alerts[0].get("level") or "", kind)
+        suffix = "" if "预警" in kind else ("" if "色" in kind else level) + "预警"
+        label = "▲ " + kind + suffix
+        size = 24 if fonts[24].width(label) <= 176 else 17
+        y = 70 if life else 62
+        if "橙" in level:
+            s.round_dither_fill(280,y,460,y+33,RED,YELLOW,6)
+        else:
+            color = YELLOW if "黄" in level else BLUE if "蓝" in level else RED if "红" in level else BLACK
+            s.round_fill(280,y,460,y+33,color,6)
+        s.text(370,y+(2 if size==24 else 6),size,BLACK if "橙" in level or "黄" in level else WHITE,
+               1,fit_text(fonts[size],label,176),halo=WHITE if "橙" in level else None)
+        alerts, count = [], 0
+
+    def _row_x_min(row):
+        # 行 0/1 与天气大字同高，避开天气大字；行 2 与高低温行同高，避开高低温
+        if not single and row <= 1:
+            x = (22 if life else 20) + weather_text_w + ALERT_TEXT_GAP
+        elif high_low_w:
+            x = (24 if life else 20) + high_low_w + ALERT_TEXT_GAP
+        else:
+            x = 20
+        return min(364, max(20, x))
+
+    def _fit_box(text, row):
+        row_w = max(96, 460 - _row_x_min(row))
+        if fonts[17].width(text) + 30 > row_w:
+            text = fit_text(fonts[17], text, row_w - 30)
+        return text, fonts[17].width(text) + 30
+
+    # 右侧小标签：行内从左往右按顺序排，整行右对齐（右边缘对齐 460）。
+    # 预警尽量多放（最多 ALERT_MAX_ROWS 行），放不下的预警另起黑色色块「▲+N」白字；
+    # 降雨提示排在最后（▲+N 之后），能放下才放。
+    rain_text = ""
+    if weather.get("rain_stop_in_hours"):
+        rain_text = f"{weather['rain_stop_in_hours']}h后雨停"
+    elif weather.get("rain_in_hours"):
+        rain_text = (f"{weather['rain_in_hours']}h后"
+                     f"{weather.get('rain_text') or '小雨'}")
+
+    def _layout(chips):
+        """从左往右按顺序贪心分行；每项 (text, width, level)。返回 (rows, dropped)。"""
+        rows = []
+        dropped = 0
+        for chip_text, level in chips:
+            row = len(rows) - 1
+            if row >= 0:
+                avail = 460 - _row_x_min(row)
+                used = sum(x[1] for x in rows[row]) + 6 * len(rows[row])
+                t, w = _fit_box(chip_text, row)
+                if used + w <= avail:
+                    rows[row].append((t, w, level))
+                    continue
+            if len(rows) < ALERT_MAX_ROWS:
+                t, w = _fit_box(chip_text, len(rows))
+                rows.append([(t, w, level)])
+            else:
+                dropped += 1
+        return rows, dropped
+
+    alert_chips = []
+    shown_src = min(len(alerts), SS_MAX_ALERTS)
+    for i in range(shown_src):
+        item = alerts[i] or {}
+        kind = (item.get("text") or "").strip()
+        if not kind:
+            break
+        level = _alert_level_text(item.get("level") or "", kind)
+        alert_chips.append((f"▲ {kind}", level))
+
+    rows, dropped = _layout(alert_chips)
+    placed_alerts = len(alert_chips) - dropped
+    remaining = count - placed_alerts
+    while remaining > 0:
+        trial = alert_chips[:placed_alerts] + [(f"▲+{remaining}", "overflow")]
+        rows_try, dropped = _layout(trial)
+        if dropped == 0:
+            rows = rows_try
+            break
+        if placed_alerts == 0:
+            break
+        # 三行都满了：少显示一条预警腾出位置放 ▲+N 色块
+        placed_alerts -= 1
+        remaining += 1
+
+    if rain_text:
+        base = [(t, lv) for r in rows for (t, _w, lv) in r]
+        rows_try, dropped = _layout(base + [(rain_text, "rain")])
+        if dropped == 0:
+            rows = rows_try
+
+    # 每行右对齐：从左往右放置，整体靠右
+    placements = []
+    for r, items in enumerate(rows):
+        total_w = sum(x[1] for x in items) + 6 * (len(items) - 1)
+        x = 460 - total_w
+        for text, w, level in items:
+            placements.append([r, x, x + w, w, text, level])
+            x += w + 6
+
+    for prow, box_x, right_edge, box_w, text, level in placements:
+        top = (110 if life else 102) if single else 56 + prow * ALERT_ROW_PITCH
+        bottom = top + ALERT_TAG_H - 1
+        rr = ALERT_TAG_RADIUS
+        if level == "rain":
+            if rr > 0:
+                s.round_outline(box_x, top, right_edge, bottom, BLUE, 2, rr)
+            else:
+                s.outline(box_x, top, right_edge, bottom, BLUE, 2)
+            fg = BLUE
+        elif level == "overflow":
+            # 放不下的预警：黑色色块白字「▲+N」
+            if rr > 0:
+                s.round_fill(box_x, top, right_edge, bottom, BLACK, rr)
+            else:
+                s.fill(box_x, top, right_edge, bottom, BLACK)
+            fg = WHITE
+        elif "橙" in level:
+            # 六色屏无橙：红+黄 4×4 Bayer 有序抖动（62.5% 红），黑字 + 1px 白描边
+            if rr > 0:
+                s.round_dither_fill(box_x, top, right_edge, bottom, RED, YELLOW, rr)
+            else:
+                s.dither_fill(box_x, top, right_edge, bottom, RED, YELLOW)
+            fg = BLACK
+        elif "黄" in level:
+            if rr > 0:
+                s.round_fill(box_x, top, right_edge, bottom, YELLOW, rr)
+            else:
+                s.fill(box_x, top, right_edge, bottom, YELLOW)
+            fg = BLACK
+        elif "蓝" in level:
+            if rr > 0:
+                s.round_fill(box_x, top, right_edge, bottom, BLUE, rr)
+            else:
+                s.fill(box_x, top, right_edge, bottom, BLUE)
+            fg = WHITE
+        else:  # 红色/未知
+            if rr > 0:
+                s.round_fill(box_x, top, right_edge, bottom, RED, rr)
+            else:
+                s.fill(box_x, top, right_edge, bottom, RED)
+            fg = WHITE
+        halo = WHITE if "橙" in level else None
+        s.text(box_x + box_w // 2, top + 1, 17, fg, 1, text, halo=halo)
+    return high_low_text
+
+
 def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None):
     s = Scene(fonts)
     wd = WEEKDAY_CN[now.weekday()]
@@ -480,149 +644,8 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
         s.text(20, 56, 34, BLUE, 0, weather_text)
         weather_text_w = fonts[34].width(weather_text)
 
-        # 预警列表：优先 alerts 数组；兼容旧的单条 alert/alert_level
-        alerts = weather.get("alerts")
-        if not isinstance(alerts, list):
-            alerts = []
-            if (weather.get("alert") or "").strip():
-                alerts = [{"text": weather["alert"], "level": weather.get("alert_level") or ""}]
-        count = max(len(alerts), int(weather.get("alert_count") or 0))
-        high_low_text = ""
-        if weather.get("high") and weather.get("low"):
-            high_low_text = f"最高 {weather['high']} / 最低 {weather['low']}"
-        high_low_w = fonts[17].width(high_low_text) if high_low_text else 0
+        high_low_text = weather_alerts(s, fonts, weather, weather_text_w)
         high_low_y = 102
-
-        def _row_x_min(row):
-            # 行 0/1 与天气大字同高，避开天气大字；行 2 与高低温行同高，避开高低温
-            if row <= 1:
-                x = 20 + weather_text_w + ALERT_TEXT_GAP
-            elif high_low_w:
-                x = 20 + high_low_w + ALERT_TEXT_GAP
-            else:
-                x = 20
-            return min(364, max(20, x))
-
-        def _fit_box(text, row):
-            row_w = max(96, 460 - _row_x_min(row))
-            if fonts[17].width(text) + 30 > row_w:
-                text = fit_text(fonts[17], text, row_w - 30)
-            return text, fonts[17].width(text) + 30
-
-        # 右侧小标签：行内从左往右按顺序排，整行右对齐（右边缘对齐 460）。
-        # 预警尽量多放（最多 ALERT_MAX_ROWS 行），放不下的预警另起黑色色块「▲+N」白字；
-        # 降雨提示排在最后（▲+N 之后），能放下才放。
-        rain_text = ""
-        if weather.get("rain_stop_in_hours"):
-            rain_text = f"{weather['rain_stop_in_hours']}h后雨停"
-        elif weather.get("rain_in_hours"):
-            rain_text = (f"{weather['rain_in_hours']}h后"
-                         f"{weather.get('rain_text') or '小雨'}")
-
-        def _layout(chips):
-            """从左往右按顺序贪心分行；每项 (text, width, level)。返回 (rows, dropped)。"""
-            rows = []
-            dropped = 0
-            for chip_text, level in chips:
-                row = len(rows) - 1
-                if row >= 0:
-                    avail = 460 - _row_x_min(row)
-                    used = sum(x[1] for x in rows[row]) + 6 * len(rows[row])
-                    t, w = _fit_box(chip_text, row)
-                    if used + w <= avail:
-                        rows[row].append((t, w, level))
-                        continue
-                if len(rows) < ALERT_MAX_ROWS:
-                    t, w = _fit_box(chip_text, len(rows))
-                    rows.append([(t, w, level)])
-                else:
-                    dropped += 1
-            return rows, dropped
-
-        alert_chips = []
-        shown_src = min(len(alerts), SS_MAX_ALERTS)
-        for i in range(shown_src):
-            item = alerts[i] or {}
-            kind = (item.get("text") or "").strip()
-            if not kind:
-                break
-            level = _alert_level_text(item.get("level") or "", kind)
-            alert_chips.append((f"▲ {kind}", level))
-
-        rows, dropped = _layout(alert_chips)
-        placed_alerts = len(alert_chips) - dropped
-        remaining = count - placed_alerts
-        while remaining > 0:
-            trial = alert_chips[:placed_alerts] + [(f"▲+{remaining}", "overflow")]
-            rows_try, dropped = _layout(trial)
-            if dropped == 0:
-                rows = rows_try
-                break
-            if placed_alerts == 0:
-                break
-            # 三行都满了：少显示一条预警腾出位置放 ▲+N 色块
-            placed_alerts -= 1
-            remaining += 1
-
-        if rain_text:
-            base = [(t, lv) for r in rows for (t, _w, lv) in r]
-            rows_try, dropped = _layout(base + [(rain_text, "rain")])
-            if dropped == 0:
-                rows = rows_try
-
-        # 每行右对齐：从左往右放置，整体靠右
-        placements = []
-        for r, items in enumerate(rows):
-            total_w = sum(x[1] for x in items) + 6 * (len(items) - 1)
-            x = 460 - total_w
-            for text, w, level in items:
-                placements.append([r, x, x + w, w, text, level])
-                x += w + 6
-
-        for prow, box_x, right_edge, box_w, text, level in placements:
-            top = 56 + prow * ALERT_ROW_PITCH
-            bottom = top + ALERT_TAG_H - 1
-            rr = ALERT_TAG_RADIUS
-            if level == "rain":
-                if rr > 0:
-                    s.round_outline(box_x, top, right_edge, bottom, BLUE, 2, rr)
-                else:
-                    s.outline(box_x, top, right_edge, bottom, BLUE, 2)
-                fg = BLUE
-            elif level == "overflow":
-                # 放不下的预警：黑色色块白字「▲+N」
-                if rr > 0:
-                    s.round_fill(box_x, top, right_edge, bottom, BLACK, rr)
-                else:
-                    s.fill(box_x, top, right_edge, bottom, BLACK)
-                fg = WHITE
-            elif "橙" in level:
-                # 六色屏无橙：红+黄 4×4 Bayer 有序抖动（62.5% 红），黑字 + 1px 白描边
-                if rr > 0:
-                    s.round_dither_fill(box_x, top, right_edge, bottom, RED, YELLOW, rr)
-                else:
-                    s.dither_fill(box_x, top, right_edge, bottom, RED, YELLOW)
-                fg = BLACK
-            elif "黄" in level:
-                if rr > 0:
-                    s.round_fill(box_x, top, right_edge, bottom, YELLOW, rr)
-                else:
-                    s.fill(box_x, top, right_edge, bottom, YELLOW)
-                fg = BLACK
-            elif "蓝" in level:
-                if rr > 0:
-                    s.round_fill(box_x, top, right_edge, bottom, BLUE, rr)
-                else:
-                    s.fill(box_x, top, right_edge, bottom, BLUE)
-                fg = WHITE
-            else:  # 红色/未知
-                if rr > 0:
-                    s.round_fill(box_x, top, right_edge, bottom, RED, rr)
-                else:
-                    s.fill(box_x, top, right_edge, bottom, RED)
-                fg = WHITE
-            halo = WHITE if "橙" in level else None
-            s.text(box_x + box_w // 2, top + 1, 17, fg, 1, text, halo=halo)
         if high_low_text:
             s.text(20, high_low_y, 17, BLUE, 0, high_low_text)
     else:

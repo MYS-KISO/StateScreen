@@ -162,18 +162,18 @@ class StandalonePreviewTests(unittest.TestCase):
             weather = {**base, "alert": "某地大风预警", "alert_level": level}
             scene = preview.build_scene(FONTS, SCHEDULE, weather, {}, now)
             fills = [e[5] for e in scene.elems
-                     if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
+                     if e[0] == "rfill" and e[2] == 62 and e[4] == 95]
             self.assertEqual(fills, [expect], f"{level} 预警背景色不对")
             radii = [e[6] for e in scene.elems
-                     if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
-            self.assertEqual(radii, [preview.ALERT_TAG_RADIUS], f"{level} 预警圆角不对")
+                     if e[0] == "rfill" and e[2] == 62 and e[4] == 95]
+            self.assertEqual(radii, [6], f"{level} 预警圆角不对")
         # 橙色：六色屏无橙，用红+黄 4×4 Bayer 有序抖动混色
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alert": "某地大风预警", "alert_level": "橙色"}, {}, now)
         fills = [e[5] for e in scene.elems
-                 if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
+                 if e[0] == "rfill" and e[2] == 62 and e[4] == 95]
         dfills = [(e[5], e[6]) for e in scene.elems
-                  if e[0] == "rdfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
+                  if e[0] == "rdfill" and e[2] == 62 and e[4] == 95]
         self.assertEqual(fills, [])
         self.assertEqual(dfills, [(preview.RED, preview.YELLOW)])
         # 橙色预警为黑字 + 1px 白色描边（保证在抖动底纹上可读）
@@ -189,7 +189,7 @@ class StandalonePreviewTests(unittest.TestCase):
         scene = preview.build_scene(FONTS, SCHEDULE,
                                     {**base, "alert": "某地大风黄色预警"}, {}, now)
         fills = [e[5] for e in scene.elems
-                 if e[0] == "rfill" and e[2] == 56 and e[4] == 56 + preview.ALERT_TAG_H - 1]
+                 if e[0] == "rfill" and e[2] == 62 and e[4] == 95]
         self.assertEqual(fills, [preview.YELLOW])
 
     def test_multiple_alerts_stacked(self):
@@ -238,19 +238,28 @@ class StandalonePreviewTests(unittest.TestCase):
                    "alerts": [{"text": "大风", "level": "蓝色"}]}
         scene = preview.build_scene(FONTS, SCHEDULE, weather, {}, now)
         lines = _texts(scene)
-        self.assertIn("▲ 大风", lines)
+        self.assertIn("▲ 大风蓝色预警", lines)
         self.assertIn("3h后雨停", lines)
-        # 预警在第一行（y=56），雨停提示单独占下一行（y=77）
-        alert_rows = {e[2] for e in scene.elems
-                      if e[0] == "rfill" and e[4] == e[2] + preview.ALERT_TAG_H - 1 and e[5] == preview.BLUE}
-        rain_rows = {e[2] for e in scene.elems
-                     if e[0] == "routline" and e[4] == e[2] + preview.ALERT_TAG_H - 1}
-        self.assertEqual(alert_rows, {56})
-        # 雨停与预警同一条流，能放下就和预警同一行
-        self.assertEqual(rain_rows, {56})
-        # 雨停提示也是圆角描边
+        self.assertTrue(any(e[:6] == ("rfill",280,62,460,95,preview.BLUE) for e in scene.elems))
         rain = next(e for e in scene.elems if e[0] == "routline")
-        self.assertEqual(rain[7], preview.ALERT_TAG_RADIUS)
+        self.assertEqual((rain[2],rain[3],rain[5],rain[7]), (102,460,preview.BLUE,preview.ALERT_TAG_RADIUS))
+
+    def test_shared_weather_layout(self):
+        for life in (False, True):
+            for count in (0, 1, 2, 4, 6):
+                s = preview.Scene(FONTS)
+                alerts = [dict(text="大风",level="黄色")] * count
+                preview.weather_alerts(s,FONTS,dict(alerts=alerts,rain_in_hours=3),160,life)
+                rain = next(e for e in s.elems if e[0]=="routline")
+                self.assertEqual(rain[5], preview.BLUE)
+                self.assertIn("3h后小雨", _texts(s))
+                if count == 1:
+                    self.assertEqual(rain[2],110 if life else 102)
+                    self.assertIn("▲ 大风黄色预警", _texts(s))
+                elif count > 1:
+                    self.assertIn("▲ 大风", _texts(s))
+                    if count > 4:
+                        self.assertIn("▲+2", _texts(s))
 
     def test_running_status_is_red_pill(self):
         now = datetime(2026, 9, 14, 8, 30)  # 课程A 正在上
