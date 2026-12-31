@@ -424,7 +424,7 @@ static const char *weekday_cn[7] = {"一", "二", "三", "四", "五", "六", "�
 static int16_t trend_y[2][7];
 static bool show_trends;
 
-static struct tm scene_header(time_t now, const char *ip, int battery_soc)
+static struct tm scene_header(time_t now, const char *ip, int battery_soc, int battery_gap)
 {
     show_trends = false;
     s_scene.count = 0;
@@ -466,7 +466,7 @@ static struct tm scene_header(time_t now, const char *ip, int battery_soc)
             add_fill(bx + 2, by + 2, bx + 2 + fill_w - 1, by + bh - 3, COLOR_BLACK, true);
         }
         add_text(460, 8, 17, COLOR_BLACK, ALIGN_RIGHT, pct, true);
-        refresh_right = bx - 6;
+        refresh_right = bx - battery_gap;
     }
     snprintf(buf, sizeof(buf), "刷新 %02d:%02d", tm.tm_hour, tm.tm_min);
     add_text(refresh_right, 8, 17, COLOR_BLACK, ALIGN_RIGHT, buf, false);
@@ -555,18 +555,18 @@ static void life_weather(const ss_weather_t *w, time_t now, const struct tm *tm)
         struct tm t;
         localtime_r(&slot,&t);
         strftime(buf,sizeof(buf),"%H:00",&t);
-        add_text(x,164,17,COLOR_BLACK,ALIGN_CENTER,buf,true);
+        add_text(x,161,17,COLOR_BLACK,ALIGN_CENTER,buf,true);
         int j = w->first_hour ? (int)((slot-w->first_hour)/3600) : -1;
         int code = j>=0 && j<6 ? w->hours[j].code : -1;
         int temp = j>=0 && j<6 ? w->hours[j].temp : -999;
         const char *text = code<0 ? "—" : weather_code_text(code);
-        life_text(x,191,24,strstr(text,"雨") ? COLOR_BLUE : COLOR_BLACK,ALIGN_CENTER,72,text);
+        life_text(x,186,24,strstr(text,"雨") ? COLOR_BLUE : COLOR_BLACK,ALIGN_CENTER,72,text);
         if (temp>=-99 && temp<=99) snprintf(buf,sizeof(buf),"%d℃",temp);
         else strcpy(buf,"—");
-        add_text(x,225,17,COLOR_BLUE,ALIGN_CENTER,buf,true);
+        add_text(x,218,17,COLOR_BLUE,ALIGN_CENTER,buf,true);
     }
     for (int i=0; i<3; ++i) {
-        int y = 264+i*35;
+        int y = 251+i*33;
         time_t date = now+(i+1)*86400;
         struct tm t;
         localtime_r(&date,&t);
@@ -582,7 +582,7 @@ static void life_weather(const ss_weather_t *w, time_t now, const struct tm *tm)
         else strcpy(buf,"—");
         life_text(456,y,24,COLOR_BLUE,ALIGN_RIGHT,184,buf);
     }
-    add_line(16,464,376,2,COLOR_BLACK,true);
+    add_line(16,464,356,2,COLOR_BLACK,true);
 }
 
 /* Seven fixed x-coordinates. A missing point breaks the line on both sides. */
@@ -590,7 +590,7 @@ static void life_trend(int row, int top, int day, const int *values)
 {
     char buf[64];
     int peak=1, count=0, total=0, first_month=0, month=0;
-    int base = top+102;
+    int base = top+109;
     add_line(219,447,base,1,COLOR_BLACK,true);
     for (int i=0; i<7; ++i) {
         int yr,d;
@@ -659,9 +659,9 @@ static void life_next(const ss_schedule_t *schedule, const struct tm *tm)
             best_min = start;
         }
     }
-    add_line(16,464,682,2,COLOR_BLACK,true);
-    add_round_outline(18,687,97,712,COLOR_BLUE,2,6,true);
-    add_text(58,689,17,COLOR_BLUE,ALIGN_CENTER,"下一节课",true);
+    add_line(16,464,674,2,COLOR_BLACK,true);
+    add_round_outline(18,684,97,709,COLOR_BLUE,2,6,true);
+    add_text(58,686,17,COLOR_BLUE,ALIGN_CENTER,"下一节课",true);
     if (next) {
         int year, month, day;
         schedule_date_from_days(best_day,&year,&month,&day);
@@ -669,14 +669,14 @@ static void life_next(const ss_schedule_t *schedule, const struct tm *tm)
         snprintf(line,sizeof(line),"%02d/%02d 周%s %s · %s%s%s",
                  month,day,weekday_cn[next->day-1],next->start,next->name,
                  next->room[0] ? " · " : "",next->room);
-        life_text(105,689,17,COLOR_BLACK,ALIGN_LEFT,359,line);
-    } else add_text(105,689,17,COLOR_BLACK,ALIGN_LEFT,"暂无课程",true);
+        life_text(105,686,17,COLOR_BLACK,ALIGN_LEFT,359,line);
+    } else add_text(105,686,17,COLOR_BLACK,ALIGN_LEFT,"暂无课程",true);
 }
 
 uint32_t scene_life(const ss_schedule_t *schedule, const ss_weather_t *w, const ss_balance_t *b,
                     time_t now, const char *ip, int battery_soc)
 {
-    struct tm tm = scene_header(now,ip,battery_soc);
+    struct tm tm = scene_header(now,ip,battery_soc,25);
     life_weather(w,now,&tm);
     life_next(schedule,&tm);
     int cents[2][7], day=local_day(&tm);
@@ -684,33 +684,33 @@ uint32_t scene_life(const ss_schedule_t *schedule, const ss_weather_t *w, const 
     char md[8], buf[96];
     strftime(md,sizeof(md),"%m/%d",&tm);
     for (int row=0;row<2;++row) {
-        int y=row ? 539 : 386;
+        int y=row ? 526 : 367;
         bool has=row ? b->has_meal : b->has_electricity;
         double amount=row ? b->meal : b->electricity;
         add_text(22,y,24,COLOR_BLUE,ALIGN_LEFT,row ? "饭卡余额" : "电费余额",true);
         if (has) snprintf(buf,sizeof(buf),"¥%.2f",amount);
         else strcpy(buf,"—");
         int color=!has ? COLOR_BLACK : amount<(row ? 30 : 10) ? COLOR_RED : COLOR_GREEN;
-        life_text(22,y+32,34,color,ALIGN_LEFT,184,buf);
+        life_text(22,y+36,34,color,ALIGN_LEFT,184,buf);
         if (row && b->has_spend && !strcmp(md,b->spend_date))
             snprintf(buf,sizeof(buf),"今日 ¥%.2f",b->today_spent);
         else if (!row && cents[0][6]>=0)
             snprintf(buf,sizeof(buf),"昨日 ¥%.2f",cents[0][6]/100.0);
         else strcpy(buf,row ? "今日 —" : "昨日 —");
-        life_text(22,y+76,24,COLOR_BLACK,ALIGN_LEFT,184,buf);
+        life_text(22,y+81,24,COLOR_BLACK,ALIGN_LEFT,184,buf);
         life_trend(row,y,day,cents[row]);
     }
-    add_line(16,464,529,1,COLOR_BLACK,true);
+    add_line(16,464,515,1,COLOR_BLACK,true);
     if (b->has_last) {
         const char *when = b->last_date[0] && strcmp(md,b->last_date) ? b->last_date : b->last_time;
         snprintf(buf,sizeof(buf),"最近 %s ¥%.2f",when,b->last_amount);
-        life_text(22,651,17,COLOR_BLACK,ALIGN_LEFT,184,buf);
+        life_text(22,643,17,COLOR_BLACK,ALIGN_LEFT,184,buf);
     }
     struct tm updated;
     if (b->updated && localtime_r(&b->updated,&updated)) {
         bool stale=local_day(&updated)!=day;
         strftime(buf,sizeof(buf),stale ? "更新 %m/%d %H:%M" : "更新 %H:%M",&updated);
-        add_text(22,498,17,stale ? COLOR_RED : COLOR_BLACK,ALIGN_LEFT,buf,true);
+        add_text(22,484,17,stale ? COLOR_RED : COLOR_BLACK,ALIGN_LEFT,buf,true);
     }
     show_trends=true;
     return fnv1a_update(scene_hash(),trend_y,sizeof(trend_y));
@@ -724,7 +724,7 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                      const char *ip,
                      int battery_soc)
 {
-    struct tm tm = scene_header(now,ip,battery_soc);
+    struct tm tm = scene_header(now,ip,battery_soc,6);
     char buf[256];
     /* ============ 天气区 ============ */
     bool weather_valid = weather != NULL && weather->valid;

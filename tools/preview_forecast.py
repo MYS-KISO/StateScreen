@@ -16,7 +16,7 @@ B, K, G = ui.BLUE, ui.BLACK, ui.GREEN
 def trend(s, top, values):
     # Uniform daily intervals, independent zero-based scales in yuan.
     limit = max(values) * 1.1
-    bottom = top + 73
+    bottom = top + 80
     points = [(228 + 35*i, bottom-round(64*v/limit)) for i,v in enumerate(values)]
     s.line(219, 447, bottom, 1, K)
     for (x, y), (a, b) in zip(points, points[1:]):
@@ -35,7 +35,7 @@ def trend(s, top, values):
 def preview(multiple=False, mode='normal'):
     s = ui.Scene(fonts)
     s.text(20, 8, 34, K, 0, '1月2日 周六')
-    s.text(386, 8, 17, K, 2, '刷新 09:30')
+    s.text(367, 8, 17, K, 2, '刷新 09:30')
     s.outline(392, 12, 415, 23, K)
     s.fill(416, 15, 417, 20, K)
     s.fill(394, 14, 410, 21, K)
@@ -63,37 +63,37 @@ def preview(multiple=False, mode='normal'):
     s.line(16,464,149,1,K)
     for i,(w,t) in enumerate(zip(['多云','阴','小雨','小雨','阴','多云'],[13,14,13,12,13,14])):
         x = 55 + i*74
-        s.text(x,164,17,K,1,f'{10+i}:00')
-        s.text(x,191,24,B if w=='小雨' else K,1,w)
-        s.text(x,225,17,B,1,f'{t}℃')
+        s.text(x,161,17,K,1,f'{10+i}:00')
+        s.text(x,186,24,B if w=='小雨' else K,1,w)
+        s.text(x,218,17,B,1,f'{t}℃')
 
     for i,(day,w,t) in enumerate([('明天  01/03','阴','13℃ / 7℃'),('周一  01/04','多云','3℃ / -5℃'),('周二  01/05','晴','-2℃ / -10℃')]):
-        y = 264 + 35*i
+        y = 251 + 33*i
         s.text(24,y,24,K,0,day)
         s.text(211,y,24,K,1,w)
         s.text(456,y,24,B,2,t)
-    s.line(16,464,376,2,K)
+    s.line(16,464,356,2,K)
     for y,label,amount,detail,values in [
-        (386,'电费余额','¥83.28','昨日 ¥3.26',[2.7,3.1,2.4,4.2,3.8,2.9,3.26]),
-        (539,'饭卡余额','¥165.70','今日 ¥4.50',[16,22,13,25,17,12,21.5])]:
+        (367,'电费余额','¥83.28','昨日 ¥3.26',[2.7,3.1,2.4,4.2,3.8,2.9,3.26]),
+        (526,'饭卡余额','¥165.70','今日 ¥4.50',[16,22,13,25,17,12,21.5])]:
         s.text(22,y,24,B,0,label)
-        s.text(22,y+32,34,G,0,amount)
-        s.text(22,y+76,24,K,0,detail)
+        s.text(22,y+36,34,G,0,amount)
+        s.text(22,y+81,24,K,0,detail)
         trend(s,y+29,values)
-    s.line(16,464,529,1,K)
+    s.line(16,464,515,1,K)
 
-    s.text(22,651,17,K,0,'最近 08:05 ¥4.50')
-    s.text(22,498,17,K,0,'更新 09:30')
-    s.line(16,464,682,2,K)
-    s.round_outline(18,687,97,712,B,2,6)
-    s.text(58,689,17,B,1,'下一节课')
+    s.text(22,643,17,K,0,'最近 08:05 ¥4.50')
+    s.text(22,484,17,K,0,'更新 09:30')
+    s.line(16,464,674,2,K)
+    s.round_outline(18,684,97,709,B,2,6)
+    s.text(58,686,17,B,1,'下一节课')
     prefix = '01/04 周一 08:00 · '
     name = '高等数学（上）' if mode == 'normal' else '高等数学（上） · 线性代数'
     room = ' · 教一 101'
     font = fonts[17]
     line = ui.fit_text(font, prefix+name+room, 359)
     assert font.width(line) <= 359
-    s.text(105,689,17,K,0,line)
+    s.text(105,686,17,K,0,line)
     print(line)
     for e in s.elems:
         if e[0]=='text':
@@ -103,8 +103,8 @@ def preview(multiple=False, mode='normal'):
                 raise ValueError(missing)
             assert 0<=x and x+fonts[size].width(text)<=480
     img = s.render()
-    filename = 'preview_alerts_v16.png' if multiple else 'preview_forecast_v16.png'
-    img.save(ui.ROOT/'server'/(filename if mode=='normal' else f'preview_long_{mode}.png'))
+    filename = 'preview_alerts_v17.png' if multiple else 'preview_forecast_v17.png'
+    img.save(ui.ROOT/'server'/(filename if mode=='normal' else f'preview_long_{mode}_v17.png'))
     return img
 
 
