@@ -402,29 +402,42 @@ static int layout_chips(const chip_t *chips, int n, chip_row_t *rows,
     return dropped;
 }
 
+static void balance_badge(int x, int y, int max_width, bool compact, const char *amount)
+{
+    const ss_font_t *font = font_get(34);
+    int size = font && font_text_width(font, amount) <= max_width ? 34 : 24;
+    font = font_get(size);
+    if (!font) return;
+    char fit[64];
+    fit_text(size, amount, max_width, fit, sizeof(fit));
+    int left = x - (compact ? 6 : 10);
+    int right = x + font_text_width(font, fit) + (compact ? 8 : 10);
+    int top = y - (compact ? 1 : 3);
+    add_round_fill(left, top, right, top+(compact ? 38 : 44), COLOR_RED, 8, true);
+    add_text(x, y+(34-size)/2, size, COLOR_WHITE, ALIGN_LEFT, fit, true);
+}
+
 static void balance_threshold_row(int y, const char *label, bool has_value,
                                   double value, double warn_below)
 {
+    const ss_font_t *font = font_get(34);
+    if (!font) return;
+    int x = 24 + font_text_width(font, "电费 ") + 6;
+    bool low = has_value && value < warn_below;
+    int color = !has_value || low ? COLOR_BLACK : COLOR_GREEN;
+    add_text(24, y, 34, color, ALIGN_LEFT, label, true);
     char buf[64];
-    if (!has_value) {
-        snprintf(buf, sizeof(buf), "%s —", label);
-        add_text(24, y, 34, COLOR_BLACK, ALIGN_LEFT, buf, true);
-        return;
-    }
-    snprintf(buf, sizeof(buf), "%s ¥%.2f", label, value);
-    if (value < warn_below) {
-        add_fill(12, y - 4, 468, y + 38, COLOR_RED, true);
-        add_text(24, y, 34, COLOR_WHITE, ALIGN_LEFT, buf, true);
-    } else {
-        add_text(24, y, 34, COLOR_GREEN, ALIGN_LEFT, buf, true);
-    }
+    if (has_value) snprintf(buf, sizeof(buf), "¥%.2f", value);
+    else strcpy(buf, "—");
+    if (low) balance_badge(x, y, 456-x, true, buf);
+    else add_text(x, y, 34, color, ALIGN_LEFT, buf, true);
 }
 
 static const char *weekday_cn[7] = {"一", "二", "三", "四", "五", "六", "日"};
 static int16_t trend_y[2][7];
 static bool show_trends;
 
-static struct tm scene_header(time_t now, const char *ip, int battery_soc, int battery_gap)
+static struct tm scene_header(time_t now, const char *ip, int battery_soc)
 {
     show_trends = false;
     s_scene.count = 0;
@@ -466,7 +479,7 @@ static struct tm scene_header(time_t now, const char *ip, int battery_soc, int b
             add_fill(bx + 2, by + 2, bx + 2 + fill_w - 1, by + bh - 3, COLOR_BLACK, true);
         }
         add_text(460, 8, 17, COLOR_BLACK, ALIGN_RIGHT, pct, true);
-        refresh_right = bx - battery_gap;
+        refresh_right = bx - 6;
     }
     snprintf(buf, sizeof(buf), "刷新 %02d:%02d", tm.tm_hour, tm.tm_min);
     add_text(refresh_right, 8, 17, COLOR_BLACK, ALIGN_RIGHT, buf, false);
@@ -676,7 +689,7 @@ static void life_next(const ss_schedule_t *schedule, const struct tm *tm)
 uint32_t scene_life(const ss_schedule_t *schedule, const ss_weather_t *w, const ss_balance_t *b,
                     time_t now, const char *ip, int battery_soc)
 {
-    struct tm tm = scene_header(now,ip,battery_soc,25);
+    struct tm tm = scene_header(now,ip,battery_soc);
     life_weather(w,now,&tm);
     life_next(schedule,&tm);
     int cents[2][7], day=local_day(&tm);
@@ -690,8 +703,10 @@ uint32_t scene_life(const ss_schedule_t *schedule, const ss_weather_t *w, const 
         add_text(22,y,24,COLOR_BLUE,ALIGN_LEFT,row ? "饭卡余额" : "电费余额",true);
         if (has) snprintf(buf,sizeof(buf),"¥%.2f",amount);
         else strcpy(buf,"—");
-        int color=!has ? COLOR_BLACK : amount<(row ? 30 : 10) ? COLOR_RED : COLOR_GREEN;
-        life_text(22,y+36,34,color,ALIGN_LEFT,184,buf);
+        if (has && amount < (row ? 30 : 10))
+            balance_badge(22, y+36, 184, false, buf);
+        else
+            life_text(22,y+36,34,has ? COLOR_GREEN : COLOR_BLACK,ALIGN_LEFT,184,buf);
         if (row && b->has_spend && !strcmp(md,b->spend_date))
             snprintf(buf,sizeof(buf),"今日 ¥%.2f",b->today_spent);
         else if (!row && cents[0][6]>=0)
@@ -724,7 +739,7 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                      const char *ip,
                      int battery_soc)
 {
-    struct tm tm = scene_header(now,ip,battery_soc,6);
+    struct tm tm = scene_header(now,ip,battery_soc);
     char buf[256];
     /* ============ 天气区 ============ */
     bool weather_valid = weather != NULL && weather->valid;

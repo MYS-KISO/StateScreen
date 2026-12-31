@@ -717,15 +717,14 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
 
     # 余额区
     def balance_row(y, label, has_value, value, warn_below):
-        if not has_value:
-            s.text(24, y, 34, BLACK, 0, f"{label} —")
-            return
-        text = f"{label} ¥{value:.2f}"
-        if value < warn_below:
-            s.fill(12, y - 4, 468, y + 38, RED)
-            s.text(24, y, 34, WHITE, 0, text)
-        else:
-            s.text(24, y, 34, GREEN, 0, text)
+        x = 24 + fonts[34].width('电费 ') + 6
+        low = has_value and value < warn_below
+        color = BLACK if low or not has_value else GREEN
+        s.text(24, y, 34, color, 0, label)
+        text = f"¥{value:.2f}" if has_value else "—"
+        if low:
+            s.round_fill(x-6, y-1, x+fonts[34].width(text)+8, y+37, RED, 8)
+        s.text(x, y, 34, WHITE if low else color, 0, text)
 
     balance_row(592, "电费", balance.get("has_electricity", False),
                 balance.get("electricity", 0), 10.0)

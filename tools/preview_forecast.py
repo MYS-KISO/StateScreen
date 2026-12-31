@@ -32,10 +32,10 @@ def trend(s, top, values):
     s.text(452,top-25,17,B,2,f'近7日共 ¥{sum(values):.2f}')
 
 
-def preview(multiple=False, mode='normal'):
+def preview(multiple=False, mode='normal', balances=(83.28, 165.70), output=None):
     s = ui.Scene(fonts)
     s.text(20, 8, 34, K, 0, '1月2日 周六')
-    s.text(367, 8, 17, K, 2, '刷新 09:30')
+    s.text(386, 8, 17, K, 2, '刷新 09:30')
     s.outline(392, 12, 415, 23, K)
     s.fill(416, 15, 417, 20, K)
     s.fill(394, 14, 410, 21, K)
@@ -73,11 +73,18 @@ def preview(multiple=False, mode='normal'):
         s.text(211,y,24,K,1,w)
         s.text(456,y,24,B,2,t)
     s.line(16,464,356,2,K)
-    for y,label,amount,detail,values in [
-        (367,'电费余额','¥83.28','昨日 ¥3.26',[2.7,3.1,2.4,4.2,3.8,2.9,3.26]),
-        (526,'饭卡余额','¥165.70','今日 ¥4.50',[16,22,13,25,17,12,21.5])]:
+    for y,label,value,threshold,detail,values in [
+        (367,'电费余额',balances[0],10,'昨日 ¥3.26',[2.7,3.1,2.4,4.2,3.8,2.9,3.26]),
+        (526,'饭卡余额',balances[1],30,'今日 ¥4.50',[16,22,13,25,17,12,21.5])]:
         s.text(22,y,24,B,0,label)
-        s.text(22,y+36,34,G,0,amount)
+        amount = f'¥{value:.2f}'
+        if value < threshold:
+            right = 22 + fonts[34].width(amount) + 10
+            assert right < 218
+            s.round_fill(12,y+33,right,y+77,ui.RED,8)
+            s.text(22,y+36,34,ui.WHITE,0,amount)
+        else:
+            s.text(22,y+36,34,G,0,amount)
         s.text(22,y+81,24,K,0,detail)
         trend(s,y+29,values)
     s.line(16,464,515,1,K)
@@ -104,7 +111,7 @@ def preview(multiple=False, mode='normal'):
             assert 0<=x and x+fonts[size].width(text)<=480
     img = s.render()
     filename = 'preview_alerts_v17.png' if multiple else 'preview_forecast_v17.png'
-    img.save(ui.ROOT/'server'/(filename if mode=='normal' else f'preview_long_{mode}_v17.png'))
+    img.save(ui.ROOT/'server'/(output or (filename if mode=='normal' else f'preview_long_{mode}_v17.png')))
     return img
 
 
@@ -112,3 +119,5 @@ if __name__=='__main__':
     preview()
     preview(True)
     preview(True, 'end')
+    preview(True, balances=(5.60, 12.30), output='preview_low_both.png')
+    preview(balances=(5.60, 165.70), output='preview_low_electricity.png')
