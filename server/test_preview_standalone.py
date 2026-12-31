@@ -251,6 +251,16 @@ class StandalonePreviewTests(unittest.TestCase):
                 alerts = [dict(text="大风",level="黄色")] * count
                 preview.weather_alerts(s,FONTS,dict(alerts=alerts,rain_in_hours=3),160,life)
                 rain = next(e for e in s.elems if e[0]=="routline")
+                height = 27 if life else 24
+                self.assertEqual(rain[4]-rain[2]+1, height)
+                boxes = [e for e in s.elems if e[0] in ("rfill", "routline")]
+                for box in boxes:
+                    self.assertLess(box[4], 149 if life else 140)
+                    if count != 1:
+                        self.assertEqual(box[4]-box[2]+1, height)
+                        self.assertIn(box[2], [56+i*(height+3) for i in range(3)])
+                    elif box[0] == "rfill":
+                        self.assertEqual(box[4]-box[2]+1, 34)
                 self.assertEqual(rain[5], preview.BLUE)
                 self.assertIn("3h后小雨", _texts(s))
                 if count == 1:

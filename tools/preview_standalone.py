@@ -421,8 +421,8 @@ ORANGE_RED_THRESHOLD = 6
 def orange_mask_red(x: int, y: int, x0: int, y0: int) -> bool:
     return DITHER_BAYER[y & 3][x & 3] >= ORANGE_RED_THRESHOLD
 ALERT_MAX_ROWS = 3       # 预警区最多 3 行（高度加高后 4 行会挤）
-ALERT_TAG_H = 24         # 每个预警/雨停标签高度（原 20）
-ALERT_ROW_PITCH = 27     # 行距（标签高 24 + 2~3px 空隙）
+ALERT_TAG_H = 24
+LIFE_ALERT_TAG_H = 27
 ALERT_TEXT_GAP = 30      # 预警区与左侧天气文字/高低温之间保留的空白
 
 # 课程卡片主区排版（与固件 scene.c 保持同步）：C 方案（时间 34 号放大）
@@ -561,8 +561,9 @@ def weather_alerts(s, fonts, weather, weather_text_w, life=False):
             x += w + 6
 
     for prow, box_x, right_edge, box_w, text, level in placements:
-        top = (110 if life else 102) if single else 56 + prow * ALERT_ROW_PITCH
-        bottom = top + ALERT_TAG_H - 1
+        height = LIFE_ALERT_TAG_H if life else ALERT_TAG_H
+        top = (110 if life else 102) if single else 56 + prow * (height + 3)
+        bottom = top + height - 1
         rr = ALERT_TAG_RADIUS
         if level == "rain":
             if rr > 0:
@@ -603,7 +604,7 @@ def weather_alerts(s, fonts, weather, weather_text_w, life=False):
                 s.fill(box_x, top, right_edge, bottom, RED)
             fg = WHITE
         halo = WHITE if "橙" in level else None
-        s.text(box_x + box_w // 2, top + 1, 17, fg, 1, text, halo=halo)
+        s.text(box_x + box_w // 2, top + (3 if life else 1), 17, fg, 1, text, halo=halo)
     return high_low_text
 
 

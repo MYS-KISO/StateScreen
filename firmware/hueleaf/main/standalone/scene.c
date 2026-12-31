@@ -320,11 +320,11 @@ static uint32_t scene_hash(void)
 
 /* ===== 天气区右侧小标签（预警 / ▲+N / 降雨提示）布局 =====
  * 与 tools/preview_standalone.py 同步：行内从左往右按顺序排、整行右对齐；
- * 最多 3 行（标签高 24、行距 27），放不下的预警合成黑色「▲+N」色块，
+ * 最多 3 行（课表页高 24、生活页高 27，间隔 3），放不下的预警合成黑色「▲+N」色块，
  * 降雨提示排在最后，能放下才放。 */
 #define ALERT_MAX_ROWS 3
 #define ALERT_TAG_H 24
-#define ALERT_ROW_PITCH 27
+#define LIFE_ALERT_TAG_H 27
 #define ALERT_TEXT_GAP 30
 #define ALERT_TAG_RADIUS 4
 #define STATUS_PILL_RADIUS 8
@@ -533,7 +533,7 @@ static void weather_alerts(const ss_weather_t *weather, int weather_text_w, bool
     bool single = weather->alert_count == 1 && weather->alerts[0][0];
     if (single) single_alert(weather, life ? 70 : 62);
     /* 右侧小标签（预警 / ▲+N / 降雨提示）：行内从左往右按顺序排、整行右对齐；
-     * 最多 3 行（标签高 24、行距 27），放不下的预警合成黑色「▲+N」色块，
+     * 最多 3 行（课表页高 24、生活页高 27，间隔 3），放不下的预警合成黑色「▲+N」色块，
      * 降雨提示排在最后，能放下才放。与 tools/preview_standalone.py 同步。 */
     const ss_font_t *small = font_get(17);
     int high_low_w = 0;
@@ -645,8 +645,10 @@ static void weather_alerts(const ss_weather_t *weather, int weather_text_w, bool
         }
         total_w -= 6;
         int x = 460 - total_w;
-        int top = single ? (life ? 110 : 102) : 56 + r * ALERT_ROW_PITCH;
-        int bottom = top + ALERT_TAG_H - 1;
+        int height = life ? LIFE_ALERT_TAG_H : ALERT_TAG_H;
+        int top = single ? (life ? 110 : 102) : 56 + r * (height + 3);
+        int text_y = top + (life ? 3 : 1);
+        int bottom = top + height - 1;
         for (int k = 0; k < rows[r].count; ++k) {
             const chip_t *c = &rows[r].items[k];
             int box_x = x;
@@ -681,10 +683,10 @@ static void weather_alerts(const ss_weather_t *weather, int weather_text_w, bool
                 fg = COLOR_WHITE;
             }
             if (halo >= 0) {
-                add_text_ex(box_x + c->w / 2, top + 1, 17, fg, halo,
+                add_text_ex(box_x + c->w / 2, text_y, 17, fg, halo,
                             ALIGN_CENTER, c->text, true);
             } else {
-                add_text(box_x + c->w / 2, top + 1, 17, fg, ALIGN_CENTER, c->text, true);
+                add_text(box_x + c->w / 2, text_y, 17, fg, ALIGN_CENTER, c->text, true);
             }
             x += c->w + 6;
         }
