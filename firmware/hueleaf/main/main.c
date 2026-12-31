@@ -379,7 +379,7 @@ static void state_task(void *arg)
 
         if (!standby_active) {
             uint32_t hash = show_life
-                ? scene_life(&s_weather, &s_balance, now, ip, battery_display)
+                ? scene_life(&s_schedule, &s_weather, &s_balance, now, ip, battery_display)
                 : scene_build(&s_schedule, &s_weather, &s_balance, now, reminder_min, ip, battery_display);
             if (!quiet_flush && (preview || !have_hash || hash != last_hash)) {
                 ESP_LOGI(TAG, "开始刷屏: %s", show_life ? "life" : "schedule");
