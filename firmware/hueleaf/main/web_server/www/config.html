@@ -301,12 +301,12 @@
   <section class="panel" id="panel-standby" role="tabpanel">
     <div class="card">
       <h3>自动待机</h3>
-      <p class="hint">长时间没有课时显示待机图片；短按电源键可随时回到主画面。</p>
+      <p class="hint">今天剩余时间和明天都没课时显示生活屏。按 BOOT 临时切页 3 分钟。</p>
       <div class="standby-grid">
         <div class="standby-box">
-          <label for="sbIdle">距下一节课 ≥ 多少分钟进入待机</label>
+          <label for="sbIdle">今天还有课时，提前多少分钟以上待机</label>
           <input id="sbIdle" type="number" min="0" max="1440" step="1" inputmode="numeric">
-          <p>默认 180 分钟；填 0 关闭自动待机。</p>
+          <p>默认 180 分钟；填 0 关闭白天课间待机。</p>
         </div>
         <div class="standby-box">
           <label for="sbWake">唤醒后保持主画面（分钟）</label>

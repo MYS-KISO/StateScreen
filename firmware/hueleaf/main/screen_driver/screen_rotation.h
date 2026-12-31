@@ -14,6 +14,8 @@ typedef enum {
 
 /* Lock order: rotation -> display -> board SPI. Never take rotation from a
  * display read/progress callback. HTTP and local UI own this lock per job. */
+/* Register before init to let the standalone UI own BOOT. */
+void screen_set_boot_action(void (*action)(void));
 esp_err_t screen_rotation_init(void);
 void screen_rotation_lock(void);
 void screen_rotation_unlock(void);

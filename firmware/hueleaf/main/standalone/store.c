@@ -352,3 +352,75 @@ bool store_clear_schedule_json(void)
     nvs_close(h);
     return err == ESP_OK;
 }
+
+/* Nine slots: today, seven complete dates and their opening baseline.
+ * Keep this separate from the existing balance and weather cache formats. */
+typedef struct {
+    int day, closing, meal;
+    int topped_up;
+} daily_t;
+static daily_t ledger[9];
+static bool loaded;
+
+static void history_load(void)
+{
+    if (loaded) return;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    size_t len = sizeof(ledger);
+    if (nvs_get_blob(h, "life_v1", ledger, &len) != ESP_OK || len != sizeof(ledger))
+        memset(ledger, 0, sizeof(ledger));
+    nvs_close(h);
+    loaded = true;
+}
+
+void history_record(time_t now, const ss_balance_t *b, bool electricity, bool bill)
+{
+    struct tm tm;
+    if (!localtime_r(&now, &tm) || tm.tm_year < 120) return;
+    int day = schedule_days_from_civil(tm.tm_year+1900, tm.tm_mon+1, tm.tm_mday);
+    history_load();
+    if (!loaded) return;
+    daily_t *cur = &ledger[day%9], *prev = &ledger[(day-1)%9];
+    daily_t saved = *cur;
+    if (cur->day > day) return;
+    if (cur->day != day) *cur = (daily_t){day,-1,-1,0};
+    if (electricity && b->has_electricity && b->electricity >= 0 && b->electricity < 1000000) {
+        int v = (int)(b->electricity*100+0.5);
+        int last = cur->closing;
+        if (last < 0 && prev->day == day-1) last = prev->closing;
+        if (last >= 0 && v > last) cur->topped_up = 1;
+        cur->closing = v;
+    }
+    char md[8];
+    strftime(md,sizeof(md),"%m/%d",&tm);
+    if (bill && b->has_spend && !strcmp(b->spend_date,md) &&
+        b->today_spent >= 0 && b->today_spent < 1000000)
+        cur->meal = (int)(b->today_spent*100+0.5);
+    if (!memcmp(cur,&saved,sizeof(saved))) return;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS,NVS_READWRITE,&h) != ESP_OK) {
+        *cur = saved;
+        return;
+    }
+    if (nvs_set_blob(h,"life_v1",ledger,sizeof(ledger)) != ESP_OK || nvs_commit(h) != ESP_OK) {
+        ESP_LOGW(TAG,"history write failed");
+        *cur = saved;
+    }
+    nvs_close(h);
+}
+
+void history_read(int today, int cents[2][7])
+{
+    history_load();
+    for (int i=0; i<7; ++i) {
+        int day = today-7+i;
+        const daily_t *cur = &ledger[day%9], *prev = &ledger[(day-1)%9];
+        cents[0][i] = cents[1][i] = -1;
+        if (cur->day != day) continue;
+        cents[1][i] = cur->meal;
+        if (prev->day == day-1 && !cur->topped_up &&
+            cur->closing >= 0 && prev->closing >= cur->closing)
+            cents[0][i] = prev->closing-cur->closing;
+    }
+}

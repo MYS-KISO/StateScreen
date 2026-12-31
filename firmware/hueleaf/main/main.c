@@ -27,6 +27,7 @@
 #include "font.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "pcf8563.h"
 #include "schedule.h"
 #include "scene.h"
@@ -150,6 +151,12 @@ static bool ensure_time(bool online)
     return time(NULL) > 1700000000;
 }
 
+static SemaphoreHandle_t page_request;
+static void request_page(void)
+{
+    xSemaphoreGive(page_request);
+}
+
 static void state_task(void *arg)
 {
     (void)arg;
@@ -190,6 +197,10 @@ static void state_task(void *arg)
     /* 深睡被定时唤醒时先进入“静默模式”：不刷屏，抓完数据直接回睡。
      * 只有电源键唤醒或到了白天才正常显示（公开版恒为 false）。 */
     bool quiet_flush = false;
+    TickType_t preview_started = 0;
+    bool preview = false, preview_visible = false, preview_life = false;
+    bool previous_default_life = false, was_night = false;
+    bool was_due = false, toggle = false;
     /* 电量快照：每 SS_FETCH_INTERVAL_S 更新一次，避免 1% 级变化频繁触发全刷 */
     int battery_display = -1;
     time_t battery_next = 0;
@@ -217,6 +228,10 @@ static void state_task(void *arg)
         ss_balance_t pushed;
         if (data_take_balance(&pushed)) {
             s_balance = pushed;
+            if (pushed.electricity_at > 0)
+                history_record(pushed.electricity_at, &pushed, true, false);
+            if (pushed.spent_at > 0)
+                history_record(pushed.spent_at, &pushed, false, true);
             ESP_LOGI(TAG, "已应用外部余额数据");
         }
 
@@ -300,15 +315,41 @@ static void state_task(void *arg)
         int since_class_end = schedule_minutes_since_class_end(&s_schedule, now);
         bool after_class_hold = since_class_end >= 0 &&
                                 since_class_end < SS_AFTER_CLASS_HOLD_MIN;
-        bool idle_long = standby_idle_min > 0 && !after_class_hold &&
-                         (to_next < 0 || to_next >= standby_idle_min);
+        /* Calendar days in the configured local timezone, not a rolling 24 h.
+         * A current class gives to_next=0. No result in 7 days is a long break. */
+        struct tm local;
+        localtime_r(&now, &local);
+        int until_midnight = 1440 - (local.tm_hour*60 + local.tm_min);
+        bool default_life = to_next < 0 || to_next >= until_midnight + 1440;
+        bool night = false;
+        bool due = to_next >= 0 && to_next <= reminder_min;
+        bool idle_today = standby_idle_min > 0 && !after_class_hold && !due &&
+                          to_next >= standby_idle_min && to_next < until_midnight;
         bool standby_ready = standby_image_present();
-        bool want_standby = idle_long && (standby_ready || standby_active) &&
-                            now >= standby_wake_until;
+        if (xSemaphoreTake(page_request, 0) == pdTRUE) toggle = true;
+        bool expired = preview_visible &&
+            (TickType_t)(xTaskGetTickCount()-preview_started) >= pdMS_TO_TICKS(180000);
+        bool interrupt = key_short || (due && !was_due) || (night && !was_night) ||
+                         default_life != previous_default_life;
+        if (preview && (toggle || expired || interrupt)) {
+            preview = preview_visible = false;
+            quiet_flush = false;
+        } else if (!preview && toggle && !key_short && !night) {
+            preview = true;
+            preview_life = !default_life;
+        }
+        previous_default_life = default_life;
+        was_night = night;
+        was_due = due;
+        bool want_standby = !preview && (night || idle_today) &&
+                            (standby_ready || standby_active) && now >= standby_wake_until;
+        bool show_life = preview ? preview_life : default_life;
+        if (preview_visible) goto wait_for_poll;
+
         if (want_standby) {
             if (!standby_active) {
                 if (!quiet_flush) {
-                    ESP_LOGI(TAG, "长时间无课（距下一节 %d 分钟），进入待机画面", to_next);
+                    ESP_LOGI(TAG, "进入待机画面（距下一节 %d 分钟）", to_next);
                     if (standby_flush()) {
                         standby_active = true;
                         standby_screen_version = standby_image_version();
@@ -337,13 +378,18 @@ static void state_task(void *arg)
         status_set_standby(standby_active, standby_image_present());
 
         if (!standby_active) {
-            uint32_t hash = scene_build(&s_schedule, &s_weather, &s_balance, now,
-                                        reminder_min, ip, battery_display);
-            if (!quiet_flush && (!have_hash || hash != last_hash)) {
-                ESP_LOGI(TAG, "内容变化，开始刷屏");
+            uint32_t hash = show_life
+                ? scene_life(&s_weather, &s_balance, now, ip, battery_display)
+                : scene_build(&s_schedule, &s_weather, &s_balance, now, reminder_min, ip, battery_display);
+            if (!quiet_flush && (preview || !have_hash || hash != last_hash)) {
+                ESP_LOGI(TAG, "开始刷屏: %s", show_life ? "life" : "schedule");
                 bool flushed = scene_flush();
                 status_set_flush(flushed, now, hash);
                 if (flushed) {
+                    if (preview) {
+                        preview_started = xTaskGetTickCount();
+                        preview_visible = true;
+                    }
                     last_hash = hash;
                     have_hash = true;
                 }
@@ -351,7 +397,8 @@ static void state_task(void *arg)
         }
 
 
-        vTaskDelay(pdMS_TO_TICKS(SS_STATE_POLL_MS));
+wait_for_poll:
+        toggle = xSemaphoreTake(page_request, pdMS_TO_TICKS(SS_STATE_POLL_MS)) == pdTRUE;
     }
 }
 
@@ -369,6 +416,9 @@ void app_main(void)
     }
 
     ESP_ERROR_CHECK(screen_driver_init());
+    page_request = xSemaphoreCreateBinary();
+    ESP_ERROR_CHECK(page_request ? ESP_OK : ESP_ERR_NO_MEM);
+    screen_set_boot_action(request_page);
     ESP_ERROR_CHECK(screen_rotation_init());
     ESP_ERROR_CHECK(wifi_mgr_start());
     ESP_ERROR_CHECK(web_server_start());

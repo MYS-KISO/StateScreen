@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "store.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -419,18 +420,15 @@ static void balance_threshold_row(int y, const char *label, bool has_value,
     }
 }
 
-uint32_t scene_build(const ss_schedule_t *schedule,
-                     const ss_weather_t *weather,
-                     const ss_balance_t *balance,
-                     time_t now,
-                     int reminder_min,
-                     const char *ip,
-                     int battery_soc)
+static const char *weekday_cn[7] = {"一", "二", "三", "四", "五", "六", "日"};
+static int16_t trend_y[2][7];
+static bool show_trends;
+
+static struct tm scene_header(time_t now, const char *ip, int battery_soc)
 {
+    show_trends = false;
     s_scene.count = 0;
     s_scene.pool_used = 0;
-
-    static const char *weekday_cn[7] = {"一", "二", "三", "四", "五", "六", "日"};
 
     struct tm tm;
     if (localtime_r(&now, &tm) == NULL) {
@@ -478,6 +476,213 @@ uint32_t scene_build(const ss_schedule_t *schedule,
     }
     add_line(16, 464, 52, 2, COLOR_BLACK, true);
 
+    return tm;
+}
+
+static int local_day(const struct tm *t)
+{
+    return schedule_days_from_civil(t->tm_year+1900, t->tm_mon+1, t->tm_mday);
+}
+
+static void life_text(int x, int y, int size, int color, int align, int width, const char *text)
+{
+    char fit[128];
+    if (size > 17 && font_get(size) && font_text_width(font_get(size), text) > width)
+        size = size == 38 ? 34 : (size == 34 ? 24 : 17);
+    fit_text(size, text, width, fit, sizeof(fit));
+    add_text(x,y,size,color,align,fit,true);
+}
+
+static void life_alerts(const ss_weather_t *w)
+{
+    static const char *level[] = {"","蓝色","黄色","橙色","红色"};
+    static const uint8_t bg[] = {COLOR_BLACK,COLOR_BLUE,COLOR_YELLOW,COLOR_RED,COLOR_RED};
+    for (int i=0; i<w->alert_count && i<4; ++i) {
+        bool single = w->alert_count == 1;
+        int x = single ? 276 : 250 + (i%2)*107;
+        int y = single ? 70 : 59 + (i/2)*31;
+        int width = single ? 180 : 98, height = single ? 33 : 26;
+        int l = w->alert_levels[i] <= 4 ? w->alert_levels[i] : 0;
+        char label[96], fit[96];
+        if (i==3 && w->alert_count>4) {
+            snprintf(label,sizeof(label),"▲ +%d",w->alert_count-3);
+            l = 0;
+        } else if (single && !strstr(w->alerts[i],"预警")) {
+            snprintf(label,sizeof(label),"▲ %s%s预警",w->alerts[i],level[l]);
+        } else {
+            snprintf(label,sizeof(label),"▲ %s",w->alerts[i]);
+        }
+        if (l==3)
+            add_round_dither_fill(x,y,x+width,y+height,COLOR_RED,COLOR_YELLOW,6,true);
+        else
+            add_round_fill(x,y,x+width,y+height,bg[l],6,true);
+        int size = single && font_get(24) && font_text_width(font_get(24),label)<=width-4 ? 24 : 17;
+        fit_text(size,label,width-4,fit,sizeof(fit));
+        add_text_ex(x+width/2,y+(height-size)/2-1,size,
+                    l==2 || l==3 ? COLOR_BLACK : COLOR_WHITE,l==3 ? COLOR_WHITE : -1,
+                    ALIGN_CENTER,fit,true);
+    }
+    char rain[64] = "";
+    if (w->rain_stop_in_hours>0)
+        snprintf(rain,sizeof(rain),"%d小时后雨停",w->rain_stop_in_hours);
+    else if (w->rain_in_hours>0)
+        snprintf(rain,sizeof(rain),"%d小时后%s",w->rain_in_hours,w->rain_text);
+    life_text(456,119,17,COLOR_BLUE,ALIGN_RIGHT,210,rain);
+}
+
+static void life_weather(const ss_weather_t *w, time_t now, const struct tm *tm)
+{
+    char buf[96];
+    struct tm updated = {0};
+    bool today = w->valid && localtime_r(&w->updated,&updated) && local_day(&updated)==local_day(tm);
+    bool fresh = today && now>=w->updated && now-w->updated<3600;
+    if (w->valid) {
+        snprintf(buf,sizeof(buf),"%s %s℃",w->text,w->temp);
+        life_text(22,64,38,COLOR_BLUE,ALIGN_LEFT,222,buf);
+        if (fresh && w->has_high_low) {
+            snprintf(buf,sizeof(buf),"最高 %s℃ / 最低 %s℃",w->high,w->low);
+            life_text(24,114,17,COLOR_BLACK,ALIGN_LEFT,220,buf);
+        } else if (!fresh) {
+            strftime(buf,sizeof(buf),"更新 %m/%d %H:%M",&updated);
+            add_text(24,114,17,COLOR_RED,ALIGN_LEFT,buf,true);
+        }
+        if (fresh) life_alerts(w);
+    } else add_text(22,64,34,COLOR_BLUE,ALIGN_LEFT,"天气 —",true);
+    add_line(16,464,149,1,COLOR_BLACK,true);
+    for (int i=0; i<6; ++i) {
+        int x = 55+i*74;
+        time_t slot = now-now%3600+(i+1)*3600;
+        struct tm t;
+        localtime_r(&slot,&t);
+        strftime(buf,sizeof(buf),"%H:00",&t);
+        add_text(x,159,17,COLOR_BLACK,ALIGN_CENTER,buf,true);
+        int j = w->first_hour ? (int)((slot-w->first_hour)/3600) : -1;
+        int code = j>=0 && j<6 ? w->hours[j].code : -1;
+        int temp = j>=0 && j<6 ? w->hours[j].temp : -999;
+        const char *text = code<0 ? "—" : weather_code_text(code);
+        life_text(x,183,24,strstr(text,"雨") ? COLOR_BLUE : COLOR_BLACK,ALIGN_CENTER,72,text);
+        if (temp>=-99 && temp<=99) snprintf(buf,sizeof(buf),"%d℃",temp);
+        else strcpy(buf,"—");
+        add_text(x,215,17,COLOR_BLUE,ALIGN_CENTER,buf,true);
+    }
+    for (int i=0; i<3; ++i) {
+        int y = 254+i*32;
+        time_t date = now+(i+1)*86400;
+        struct tm t;
+        localtime_r(&date,&t);
+        snprintf(buf,sizeof(buf),"%s%s  %02d/%02d",i ? "周" : "明天",
+                 i ? weekday_cn[(t.tm_wday+6)%7] : "",t.tm_mon+1,t.tm_mday);
+        add_text(24,y,24,COLOR_BLACK,ALIGN_LEFT,buf,true);
+        bool ok = today && w->first_hour;
+        int code = ok ? w->days[i].code : -1;
+        life_text(211,y,24,COLOR_BLACK,ALIGN_CENTER,106,code<0 ? "—" : weather_code_text(code));
+        int hi = w->days[i].high, lo = w->days[i].low;
+        if (ok && hi>=lo && lo>=-99 && hi<=99)
+            snprintf(buf,sizeof(buf),"%d℃ / %d℃",hi,lo);
+        else strcpy(buf,"—");
+        life_text(456,y,24,COLOR_BLUE,ALIGN_RIGHT,184,buf);
+    }
+    add_line(16,464,359,2,COLOR_BLACK,true);
+}
+
+/* Seven fixed x-coordinates. A missing point breaks the line on both sides. */
+static void life_trend(int row, int top, int day, const int *values)
+{
+    char buf[64];
+    int peak=1, count=0, total=0, first_month=0, month=0;
+    int base = top+114;
+    add_line(219,447,base,1,COLOR_BLACK,true);
+    for (int i=0; i<7; ++i) {
+        int yr,d;
+        schedule_date_from_days(day-7+i,&yr,&month,&d);
+        if (!i) first_month=month;
+        snprintf(buf,sizeof(buf),"%02d",d);
+        add_text(228+i*35,base+6,17,COLOR_BLACK,ALIGN_CENTER,buf,true);
+        if (values[i]<0) continue;
+        ++count;
+        total += values[i];
+        if (values[i]>peak) peak=values[i];
+    }
+    if (first_month==month) snprintf(buf,sizeof(buf),"%d月",month);
+    else snprintf(buf,sizeof(buf),"%d/%d月",first_month,month);
+    add_text(218,top+4,17,COLOR_BLACK,ALIGN_LEFT,buf,true);
+    if (count==7) snprintf(buf,sizeof(buf),"近7日共 ¥%.2f",total/100.0);
+    else strcpy(buf,"近7日 —");
+    life_text(452,top+4,17,COLOR_BLUE,ALIGN_RIGHT,162,buf);
+    for (int i=0; i<7; ++i)
+        trend_y[row][i] = values[i]<0 ? -1 : base-(int)((int64_t)values[i]*68/peak);
+    if (!count) add_text(333,top+58,24,COLOR_BLACK,ALIGN_CENTER,"—",true);
+}
+
+static void draw_trends(int x)
+{
+    if (x<224 || x>442) return;
+    for (int r=0; r<2; ++r) {
+        for (int i=0; i<7; ++i) {
+            int y=trend_y[r][i], dx=x-(228+i*35);
+            if (y<0) continue;
+            if (dx>=-4 && dx<=4)
+                for (int d=-4; d<=4; ++d)
+                    if (dx*dx+d*d<=16) s_pixels[y+d]=COLOR_BLUE;
+            if (dx<0 || dx>=35 || i==6 || trend_y[r][i+1]<0) continue;
+            int mid = y+(trend_y[r][i+1]-y)*dx/35;
+            for (int d=-1; d<=1; ++d) s_pixels[mid+d]=COLOR_BLUE;
+        }
+    }
+}
+
+uint32_t scene_life(const ss_weather_t *w, const ss_balance_t *b,
+                    time_t now, const char *ip, int battery_soc)
+{
+    struct tm tm = scene_header(now,ip,battery_soc);
+    life_weather(w,now,&tm);
+    int cents[2][7], day=local_day(&tm);
+    history_read(day,cents);
+    char md[8], buf[96];
+    strftime(md,sizeof(md),"%m/%d",&tm);
+    for (int row=0;row<2;++row) {
+        int y=row ? 556 : 376;
+        bool has=row ? b->has_meal : b->has_electricity;
+        double amount=row ? b->meal : b->electricity;
+        add_text(22,y,24,COLOR_BLUE,ALIGN_LEFT,row ? "饭卡余额" : "电费余额",true);
+        if (has) snprintf(buf,sizeof(buf),"¥%.2f",amount);
+        else strcpy(buf,"—");
+        int color=!has ? COLOR_BLACK : amount<(row ? 30 : 10) ? COLOR_RED : COLOR_GREEN;
+        life_text(22,y+40,34,color,ALIGN_LEFT,184,buf);
+        if (row && b->has_spend && !strcmp(md,b->spend_date))
+            snprintf(buf,sizeof(buf),"今日 ¥%.2f",b->today_spent);
+        else if (!row && cents[0][6]>=0)
+            snprintf(buf,sizeof(buf),"昨日 ¥%.2f",cents[0][6]/100.0);
+        else strcpy(buf,row ? "今日 —" : "昨日 —");
+        life_text(22,y+88,24,COLOR_BLACK,ALIGN_LEFT,184,buf);
+        life_trend(row,y,day,cents[row]);
+    }
+    add_line(16,464,539,1,COLOR_BLACK,true);
+    if (b->has_last) {
+        const char *when = b->last_date[0] && strcmp(md,b->last_date) ? b->last_date : b->last_time;
+        snprintf(buf,sizeof(buf),"最近 %s ¥%.2f",when,b->last_amount);
+        life_text(22,684,17,COLOR_BLACK,ALIGN_LEFT,184,buf);
+    }
+    struct tm updated;
+    if (b->updated && localtime_r(&b->updated,&updated)) {
+        bool stale=local_day(&updated)!=day;
+        strftime(buf,sizeof(buf),stale ? "更新 %m/%d %H:%M" : "更新 %H:%M",&updated);
+        add_text(22,504,17,stale ? COLOR_RED : COLOR_BLACK,ALIGN_LEFT,buf,true);
+    }
+    show_trends=true;
+    return fnv1a_update(scene_hash(),trend_y,sizeof(trend_y));
+}
+
+uint32_t scene_build(const ss_schedule_t *schedule,
+                     const ss_weather_t *weather,
+                     const ss_balance_t *balance,
+                     time_t now,
+                     int reminder_min,
+                     const char *ip,
+                     int battery_soc)
+{
+    struct tm tm = scene_header(now,ip,battery_soc);
+    char buf[256];
     /* ============ 天气区 ============ */
     bool weather_valid = weather != NULL && weather->valid;
     if (weather_valid) {
@@ -1068,6 +1273,7 @@ static void render_column(int x)
         }
     }
 
+    if (show_trends) draw_trends(x);
     for (int i = 0; i < FRAME_COL_BYTES; ++i) {
         s_col[i] = (uint8_t)((s_pixels[i * 2] << 4) | s_pixels[i * 2 + 1]);
     }

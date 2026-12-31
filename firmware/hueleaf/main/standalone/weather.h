@@ -24,9 +24,13 @@ typedef struct {
     char alerts[SS_MAX_ALERTS][SS_ALERT_TEXT_LEN];
     uint8_t alert_levels[SS_MAX_ALERTS]; /* 0 未知/其他，1 蓝，2 黄，3 橙，4 红 */
     uint8_t alert_count;        /* 当前生效预警总条数（可能大于 SS_MAX_ALERTS） */
+    time_t first_hour;
+    struct { int16_t code, temp; } hours[6];
+    struct { int16_t code, high, low; } days[3];
     time_t updated;
 } ss_weather_t;
 
+const char *weather_code_text(int code);
 void weather_clear(ss_weather_t *weather);
 
 /* 直接请求小米天气接口并解析；成功写入 *out，失败不动 *out */

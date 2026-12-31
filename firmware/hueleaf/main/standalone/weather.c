@@ -47,7 +47,7 @@ static bool is_rain_code(int code)
     }
 }
 
-static const char *weather_code_text(int code)
+const char *weather_code_text(int code)
 {
     if (code >= 0 && code < 32) {
         return WEATHER_TEXT[code];
@@ -330,6 +330,17 @@ void weather_clear(ss_weather_t *weather)
     }
 }
 
+static int hourly_value(const cJSON *series, const cJSON *values, time_t slot, int fallback)
+{
+    const cJSON *pub = cJSON_GetObjectItemCaseSensitive(series, "pubTime");
+    time_t start;
+    if (!cJSON_IsString(pub) || !parse_iso_time(pub->valuestring, &start) ||
+        !cJSON_IsArray(values)) return fallback;
+    start -= start % 3600;
+    if (slot < start || slot - start >= 48*3600) return fallback;
+    return json_int(cJSON_GetArrayItem(values, (slot-start)/3600), fallback);
+}
+
 bool weather_fetch(ss_weather_t *out, time_t now)
 {
     if (out == NULL) {
@@ -446,6 +457,29 @@ bool weather_fetch(ss_weather_t *out, time_t now)
                 break;
             }
         }
+    }
+
+    /* Keep a small projection of the existing response. Missing readings
+     * are distinct from 0 degrees / clear skies. */
+    const cJSON *temps = cJSON_GetObjectItemCaseSensitive(hourly, "temperature");
+    const cJSON *tv = cJSON_GetObjectItemCaseSensitive(temps, "value");
+    const cJSON *wv = cJSON_GetObjectItemCaseSensitive(hourly_weather, "value");
+    const cJSON *dw = cJSON_GetObjectItemCaseSensitive(
+        cJSON_GetObjectItemCaseSensitive(daily, "weather"), "value");
+    time_t next = now - now % 3600 + 3600;
+    tmp.first_hour = next;
+    for (int h = 0; h < 6; ++h) {
+        time_t slot = next + h * 3600;
+        tmp.hours[h].code = hourly_value(hourly_weather, wv, slot, -1);
+        tmp.hours[h].temp = hourly_value(temps, tv, slot, -999);
+    }
+    for (int i = 0; i < 3; ++i) {
+        const cJSON *t = cJSON_GetArrayItem(daily_values, i+1);
+        const cJSON *w = cJSON_GetArrayItem(dw, i+1);
+        tmp.days[i].code = json_int(cJSON_IsObject(w) ?
+            cJSON_GetObjectItemCaseSensitive(w, "from") : w, -1);
+        tmp.days[i].high = json_int(cJSON_GetObjectItemCaseSensitive(t, "from"), -999);
+        tmp.days[i].low = json_int(cJSON_GetObjectItemCaseSensitive(t, "to"), -999);
     }
 
     const cJSON *alerts = cJSON_GetObjectItemCaseSensitive(root, "alerts");

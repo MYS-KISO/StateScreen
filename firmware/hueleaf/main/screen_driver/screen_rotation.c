@@ -15,6 +15,8 @@
 static const char *TAG = "rotation";
 static SemaphoreHandle_t s_lock;
 static TaskHandle_t s_worker;
+static void (*boot_action)(void);
+void screen_set_boot_action(void (*action)(void)) { boot_action = action; }
 static unsigned s_rotation = EINK_ROTATION;
 static uint32_t s_epoch = 1, s_pending;
 static bool s_working, s_ui_current;
@@ -312,6 +314,10 @@ static void rotation_button(void *arg)
         stable = raw;
         if (stable == EINK_ROTATE_BUTTON_ACTIVE_LEVEL && armed) {
             armed = false; /* Keep libc/logging off the small GPIO polling stack. */
+            if (boot_action) {
+                boot_action();
+                continue;
+            }
             (void)__atomic_add_fetch(&s_pending, 1, __ATOMIC_ACQ_REL);
             xTaskNotifyGive(s_worker);
         }
@@ -331,13 +337,14 @@ esp_err_t screen_rotation_init(void)
         .pull_up_en = GPIO_PULLUP_ENABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE, .intr_type = GPIO_INTR_DISABLE};
     esp_err_t err = gpio_config(&cfg);
     if (err != ESP_OK) { vSemaphoreDelete(s_lock); s_lock = NULL; return err; }
-    if (xTaskCreate(rotation_worker, "rotate_ui", 4096, NULL, 3, &s_worker) != pdPASS) {
+    if (!boot_action && xTaskCreate(rotation_worker, "rotate_ui", 4096, NULL, 3, &s_worker) != pdPASS) {
         vSemaphoreDelete(s_lock); s_lock = NULL; return ESP_ERR_NO_MEM;
     }
     if (xTaskCreate(rotation_button, "rotate_key", 2048, NULL, 2, NULL) != pdPASS) {
-        vTaskDelete(s_worker); s_worker = NULL; vSemaphoreDelete(s_lock); s_lock = NULL; return ESP_ERR_NO_MEM;
+        if (s_worker) vTaskDelete(s_worker);
+        s_worker = NULL; vSemaphoreDelete(s_lock); s_lock = NULL; return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "GPIO%d rotate button ready, default=%u cache=%s",
+    ESP_LOGI(TAG, "GPIO%d BOOT ready, default=%u cache=%s",
         (int)EINK_ROTATE_BUTTON, screen_rotation_get(), s_partition ? "flash" : "unavailable");
     return ESP_OK;
 }

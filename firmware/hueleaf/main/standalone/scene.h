@@ -20,6 +20,8 @@ typedef struct {
     char last_time[8];       /* "HH:MM" */
     char last_date[8];       /* "MM/DD" */
     char spend_date[8];      /* today_spent 对应的日期 "MM/DD"，为空表示未知（不显示「今日」） */
+    /* Per-field timestamps for partial external pushes; never persisted. */
+    time_t electricity_at, spent_at;
     time_t updated;          /* 余额最后成功抓取时间 */
 } ss_balance_t;
 
@@ -36,5 +38,7 @@ uint32_t scene_build(const ss_schedule_t *schedule,
 
 /* 持旋转锁，把当前场景逐列流式写入墨水屏（172800 字节裸帧）。成功返回 true。 */
 bool scene_flush(void);
+uint32_t scene_life(const ss_weather_t *weather, const ss_balance_t *balance,
+                    time_t now, const char *ip, int battery_soc);
 
 #endif /* STANDALONE_SCENE_H */

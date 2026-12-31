@@ -6,6 +6,10 @@
 
 #include "scene.h"
 
+/* Single writer: state_task. Values in cents, -1 for missing days. */
+void history_record(time_t now, const ss_balance_t *b, bool electricity, bool bill);
+void history_read(int today, int cents[2][7]);
+
 /* 设备本地 NVS 存储（namespace: statescreen） */
 
 

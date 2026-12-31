@@ -140,6 +140,7 @@ bool data_apply_balance_json(const char *json, char *err, size_t err_cap)
                 DATA_FAIL("electricity.updated invalid");
             }
         }
+        bal.electricity_at = at;
         bal.has_electricity = true;
         bal.electricity = value->valuedouble;
         if (at > latest) {
@@ -176,6 +177,8 @@ bool data_apply_balance_json(const char *json, char *err, size_t err_cap)
             if (!cJSON_IsNumber(spent) || !isfinite(spent->valuedouble)) {
                 DATA_FAIL("meal_card.today_spent must be number");
             }
+            bal.spent_at = at;
+            bal.spend_date[0] = 0;
             bal.has_spend = true;
             bal.today_spent = spent->valuedouble;
             const cJSON *date = cJSON_GetObjectItemCaseSensitive(meal, "today_date");
@@ -187,7 +190,7 @@ bool data_apply_balance_json(const char *json, char *err, size_t err_cap)
             }
             if (bal.spend_date[0] == '\0') {
                 struct tm tm;
-                if (localtime_r(&now, &tm) != NULL) {
+                if (localtime_r(&at, &tm) != NULL) {
                     snprintf(bal.spend_date, sizeof(bal.spend_date), "%02u/%02u",
                              (unsigned)(tm.tm_mon + 1) % 100u,
                              (unsigned)tm.tm_mday % 100u);
