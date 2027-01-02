@@ -468,7 +468,7 @@ bool weather_fetch(ss_weather_t *out, time_t now)
         cJSON_GetObjectItemCaseSensitive(daily, "weather"), "value");
     time_t next = now - now % 3600 + 3600;
     tmp.first_hour = next;
-    for (int h = 0; h < 6; ++h) {
+    for (int h = 0; h < SS_CACHED_HOURS; ++h) {
         time_t slot = next + h * 3600;
         tmp.hours[h].code = hourly_value(hourly_weather, wv, slot, -1);
         tmp.hours[h].temp = hourly_value(temps, tv, slot, -999);

@@ -437,7 +437,7 @@ static const char *weekday_cn[7] = {"一", "二", "三", "四", "五", "六", "�
 static int16_t trend_y[2][7];
 static bool show_trends;
 
-static struct tm scene_header(time_t now, const char *ip, int battery_soc)
+static struct tm scene_header(time_t now, const char *ip, int battery_soc, bool powered)
 {
     show_trends = false;
     s_scene.count = 0;
@@ -464,22 +464,26 @@ static struct tm scene_header(time_t now, const char *ip, int battery_soc)
         snprintf(pct, sizeof(pct), "%d%%", soc);
         const ss_font_t *f17 = font_get(17);
         int pct_w = f17 ? font_text_width(f17, pct) : 40;
-        int text_x = 460 - pct_w;
+        bool critical = !powered && soc <= 10;
+        uint8_t ink = critical ? COLOR_WHITE : (!powered && soc <= 20 ? COLOR_RED : COLOR_BLACK);
+        int right = critical ? 455 : 460;
+        int text_x = right - pct_w;
         /* 电池框放在百分比左侧：整体右对齐，按百分比宽度动态定位，
          * 这样 100% 也不会压到电池框。外框 24×12 + 正极凸起 + 按百分比的液面。 */
         int bx = text_x - 31, by = 12, bw = 24, bh = 12;
-        add_outline(bx, by, bx + bw - 1, by + bh - 1, COLOR_BLACK, 1, true);
-        add_fill(bx + bw, by + 3, bx + bw + 1, by + bh - 4, COLOR_BLACK, true);
+        if (critical) add_round_fill(bx - 5, 6, 459, 28, COLOR_RED, 5, true);
+        add_outline(bx, by, bx + bw - 1, by + bh - 1, ink, 1, true);
+        add_fill(bx + bw, by + 3, bx + bw + 1, by + bh - 4, ink, true);
         int inner = bw - 4; /* 20px 最大液面宽度 */
         int fill_w = inner * soc / 100;
         if (soc > 0 && fill_w < 1) {
             fill_w = 1;
         }
         if (fill_w > 0 && fill_w <= inner) {
-            add_fill(bx + 2, by + 2, bx + 2 + fill_w - 1, by + bh - 3, COLOR_BLACK, true);
+            add_fill(bx + 2, by + 2, bx + 2 + fill_w - 1, by + bh - 3, ink, true);
         }
-        add_text(460, 8, 17, COLOR_BLACK, ALIGN_RIGHT, pct, true);
-        refresh_right = bx - 6;
+        add_text(right, 8, 17, ink, ALIGN_RIGHT, pct, true);
+        refresh_right = bx - (critical ? 11 : 6);
     }
     snprintf(buf, sizeof(buf), "刷新 %02d:%02d", tm.tm_hour, tm.tm_min);
     add_text(refresh_right, 8, 17, COLOR_BLACK, ALIGN_RIGHT, buf, false);
@@ -521,6 +525,8 @@ static void single_alert(const ss_weather_t *w, int y)
         add_round_dither_fill(280,y,460,y+33,COLOR_RED,COLOR_YELLOW,6,true);
     else
         add_round_fill(280,y,460,y+33,bg[l],6,true);
+    if (l == 2)
+        add_round_outline(280,y,460,y+33,COLOR_BLACK,1,6,true);
     int size = font_get(24) && font_text_width(font_get(24),label)<=176 ? 24 : 17;
     fit_text(size,label,176,fit,sizeof(fit));
     add_text_ex(370,y+(size==24 ? 2 : 6),size,
@@ -672,6 +678,8 @@ static void weather_alerts(const ss_weather_t *weather, int weather_text_w, bool
             } else if (c->level == 2) {
                 add_round_fill(box_x, top, box_x1, bottom, COLOR_YELLOW,
                                ALERT_TAG_RADIUS, true);
+                add_round_outline(box_x, top, box_x1, bottom, COLOR_BLACK, 1,
+                                  ALERT_TAG_RADIUS, true);
                 fg = COLOR_BLACK;
             } else if (c->level == 1) {
                 add_round_fill(box_x, top, box_x1, bottom, COLOR_BLUE,
@@ -714,7 +722,7 @@ static void life_weather(const ss_weather_t *w, time_t now, const struct tm *tm)
         if (fresh) weather_alerts(w,weather_width,true);
     } else add_text(22,64,34,COLOR_BLUE,ALIGN_LEFT,"天气 —",true);
     add_line(16,464,149,1,COLOR_BLACK,true);
-    for (int i=0; i<6; ++i) {
+    for (int i=0; i<SS_VISIBLE_HOURS; ++i) {
         int x = 55+i*74;
         time_t slot = now-now%3600+(i+1)*3600;
         struct tm t;
@@ -722,8 +730,9 @@ static void life_weather(const ss_weather_t *w, time_t now, const struct tm *tm)
         strftime(buf,sizeof(buf),"%H:00",&t);
         add_text(x,161,17,COLOR_BLACK,ALIGN_CENTER,buf,true);
         int j = w->first_hour ? (int)((slot-w->first_hour)/3600) : -1;
-        int code = j>=0 && j<6 ? w->hours[j].code : -1;
-        int temp = j>=0 && j<6 ? w->hours[j].temp : -999;
+        bool cached = j>=0 && j<SS_CACHED_HOURS;
+        int code = cached ? w->hours[j].code : -1;
+        int temp = cached ? w->hours[j].temp : -999;
         const char *text = code<0 ? "—" : weather_code_text(code);
         life_text(x,186,24,strstr(text,"雨") ? COLOR_BLUE : COLOR_BLACK,ALIGN_CENTER,72,text);
         if (temp>=-99 && temp<=99) snprintf(buf,sizeof(buf),"%d℃",temp);
@@ -839,9 +848,9 @@ static void life_next(const ss_schedule_t *schedule, const struct tm *tm)
 }
 
 uint32_t scene_life(const ss_schedule_t *schedule, const ss_weather_t *w, const ss_balance_t *b,
-                    time_t now, const char *ip, int battery_soc)
+                    time_t now, const char *ip, int battery_soc, bool powered)
 {
-    struct tm tm = scene_header(now,ip,battery_soc);
+    struct tm tm = scene_header(now,ip,battery_soc,powered);
     life_weather(w,now,&tm);
     life_next(schedule,&tm);
     int cents[2][7], day=local_day(&tm);
@@ -889,9 +898,9 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                      time_t now,
                      int reminder_min,
                      const char *ip,
-                     int battery_soc)
+                     int battery_soc, bool powered)
 {
-    struct tm tm = scene_header(now,ip,battery_soc);
+    struct tm tm = scene_header(now,ip,battery_soc,powered);
     char buf[256];
     /* ============ 天气区 ============ */
     bool weather_valid = weather != NULL && weather->valid;

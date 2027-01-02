@@ -34,11 +34,11 @@ uint32_t scene_build(const ss_schedule_t *schedule,
                      time_t now,
                      int reminder_min,
                      const char *ip,
-                     int battery_soc);
+                     int battery_soc, bool powered);
 
 /* 持旋转锁，把当前场景逐列流式写入墨水屏（172800 字节裸帧）。成功返回 true。 */
 bool scene_flush(void);
 uint32_t scene_life(const ss_schedule_t *schedule, const ss_weather_t *weather, const ss_balance_t *balance,
-                    time_t now, const char *ip, int battery_soc);
+                    time_t now, const char *ip, int battery_soc, bool powered);
 
 #endif /* STANDALONE_SCENE_H */

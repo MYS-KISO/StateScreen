@@ -7,6 +7,9 @@
 
 #define SS_MAX_ALERTS 4
 #define SS_ALERT_TEXT_LEN 48
+#define SS_VISIBLE_HOURS 6
+/* Keep one spare slot for the hour rollover between weather fetches. */
+#define SS_CACHED_HOURS (SS_VISIBLE_HOURS + 1)
 
 typedef struct {
     bool valid;
@@ -25,7 +28,7 @@ typedef struct {
     uint8_t alert_levels[SS_MAX_ALERTS]; /* 0 未知/其他，1 蓝，2 黄，3 橙，4 红 */
     uint8_t alert_count;        /* 当前生效预警总条数（可能大于 SS_MAX_ALERTS） */
     time_t first_hour;
-    struct { int16_t code, temp; } hours[6];
+    struct { int16_t code, temp; } hours[SS_CACHED_HOURS];
     struct { int16_t code, high, low; } days[3];
     time_t updated;
 } ss_weather_t;

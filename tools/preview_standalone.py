@@ -470,6 +470,8 @@ def weather_alerts(s, fonts, weather, weather_text_w, life=False):
         else:
             color = YELLOW if "黄" in level else BLUE if "蓝" in level else RED if "红" in level else BLACK
             s.round_fill(280,y,460,y+33,color,6)
+            if color == YELLOW:
+                s.round_outline(280,y,460,y+33,BLACK,1,6)
         s.text(370,y+(2 if size==24 else 6),size,BLACK if "橙" in level or "黄" in level else WHITE,
                1,fit_text(fonts[size],label,176),halo=WHITE if "橙" in level else None)
         alerts, count = [], 0
@@ -588,6 +590,7 @@ def weather_alerts(s, fonts, weather, weather_text_w, life=False):
         elif "黄" in level:
             if rr > 0:
                 s.round_fill(box_x, top, right_edge, bottom, YELLOW, rr)
+                s.round_outline(box_x, top, right_edge, bottom, BLACK, 1, rr)
             else:
                 s.fill(box_x, top, right_edge, bottom, YELLOW)
             fg = BLACK
@@ -608,7 +611,7 @@ def weather_alerts(s, fonts, weather, weather_text_w, life=False):
     return high_low_text
 
 
-def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None):
+def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None, powered=False):
     s = Scene(fonts)
     wd = WEEKDAY_CN[now.weekday()]
 
@@ -620,18 +623,23 @@ def build_scene(fonts, schedule, weather, balance, now, ip="", battery_soc=None)
         soc = max(0, min(100, battery_soc))
         pct = f"{soc}%"
         pct_w = fonts[17].width(pct)
-        text_x = 460 - pct_w
+        critical = not powered and soc <= 10
+        ink = WHITE if critical else RED if not powered and soc <= 20 else BLACK
+        right = 455 if critical else 460
+        text_x = right - pct_w
         bx, by, bw, bh = text_x - 31, 12, 24, 12
-        s.outline(bx, by, bx + bw - 1, by + bh - 1, BLACK, 1)
-        s.fill(bx + bw, by + 3, bx + bw + 1, by + bh - 4, BLACK)
+        if critical:
+            s.round_fill(bx - 5, 6, 459, 28, RED, 5)
+        s.outline(bx, by, bx + bw - 1, by + bh - 1, ink, 1)
+        s.fill(bx + bw, by + 3, bx + bw + 1, by + bh - 4, ink)
         inner = bw - 4
         fill_w = inner * soc // 100
         if soc > 0 and fill_w < 1:
             fill_w = 1
         if fill_w > 0:
-            s.fill(bx + 2, by + 2, bx + 2 + fill_w - 1, by + bh - 3, BLACK)
-        s.text(460, 8, 17, BLACK, 2, pct)
-        refresh_right = bx - 6
+            s.fill(bx + 2, by + 2, bx + 2 + fill_w - 1, by + bh - 3, ink)
+        s.text(right, 8, 17, ink, 2, pct)
+        refresh_right = bx - (11 if critical else 6)
     s.text(refresh_right, 8, 17, BLACK, 2, f"刷新 {now.hour:02d}:{now.minute:02d}")
     if ip:
         s.text(460, 28, 17, BLACK, 2, f"IP {ip}")

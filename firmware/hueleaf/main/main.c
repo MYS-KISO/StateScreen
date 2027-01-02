@@ -269,6 +269,8 @@ static void state_task(void *arg)
 
         /* 抓取可能跨过上下课或夜间时段边界。 */
         now = time(NULL);
+        bool powered = axp2101_vbus_present();
+        bool powered_night = false;
 
         /* 网络 IP 与电池电量（显示在画面上） */
         char ip[16] = "";
@@ -303,7 +305,7 @@ static void state_task(void *arg)
                 standby_active = false;
                 have_hash = false;
             }
-            standby_wake_until = now + (time_t)standby_wake_min * 60;
+            if (!powered_night) standby_wake_until = now + (time_t)standby_wake_min * 60;
             /* 唤醒本来就要刷主画面，顺带把电量快照更新到最新，不额外多刷一次 */
             battery_display = battery_soc;
             battery_next = now + SS_FETCH_INTERVAL_S;
@@ -323,7 +325,7 @@ static void state_task(void *arg)
         bool default_life = to_next < 0 || to_next >= until_midnight + 1440;
         bool night = false;
         bool due = to_next >= 0 && to_next <= reminder_min;
-        bool idle_today = standby_idle_min > 0 && !after_class_hold && !due &&
+        bool idle_today = !powered_night && standby_idle_min > 0 && !after_class_hold && !due &&
                           to_next >= standby_idle_min && to_next < until_midnight;
         bool standby_ready = standby_image_present();
         if (xSemaphoreTake(page_request, 0) == pdTRUE) toggle = true;
@@ -379,8 +381,8 @@ static void state_task(void *arg)
 
         if (!standby_active) {
             uint32_t hash = show_life
-                ? scene_life(&s_schedule, &s_weather, &s_balance, now, ip, battery_display)
-                : scene_build(&s_schedule, &s_weather, &s_balance, now, reminder_min, ip, battery_display);
+                ? scene_life(&s_schedule, &s_weather, &s_balance, now, ip, battery_display, powered)
+                : scene_build(&s_schedule, &s_weather, &s_balance, now, reminder_min, ip, battery_display, powered);
             if (!quiet_flush && (preview || !have_hash || hash != last_hash)) {
                 ESP_LOGI(TAG, "开始刷屏: %s", show_life ? "life" : "schedule");
                 bool flushed = scene_flush();

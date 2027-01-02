@@ -250,7 +250,10 @@ class StandalonePreviewTests(unittest.TestCase):
                 s = preview.Scene(FONTS)
                 alerts = [dict(text="大风",level="黄色")] * count
                 preview.weather_alerts(s,FONTS,dict(alerts=alerts,rain_in_hours=3),160,life)
-                rain = next(e for e in s.elems if e[0]=="routline")
+                rain = next(e for e in s.elems if e[0]=="routline" and e[5]==preview.BLUE)
+                for fill in s.elems:
+                    if fill[0] == "rfill" and fill[5] == preview.YELLOW:
+                        self.assertIn(("routline", *fill[1:5], preview.BLACK, 1, fill[6]), s.elems)
                 height = 27 if life else 24
                 self.assertEqual(rain[4]-rain[2]+1, height)
                 boxes = [e for e in s.elems if e[0] in ("rfill", "routline")]
